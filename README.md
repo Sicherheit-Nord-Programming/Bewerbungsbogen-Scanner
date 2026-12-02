@@ -3,8 +3,7 @@
 Die öffentliche Scan-Seite ist unter
 `https://sicherheit-nord-ausweisscan.web.app/` erreichbar. Sie läuft bewusst
 außerhalb der Google-Apps-Script-HTML-Sandbox,
-damit der Browser die rückseitige Smartphone-Kamera über `getUserMedia()`
-freigeben kann.
+damit der Browser die Smartphone-Kamera freigeben kann.
 
 Die bisherige GitHub-Pages-Adresse bleibt als Legacy-Einstieg bestehen und
 leitet bestehende Scan-QR-Codes unter Erhalt von Querystring und URL-Fragment
@@ -91,6 +90,12 @@ Der Content-Type lautet `text/plain;charset=UTF-8`. Die Request-Felder
 entsprechen dem verschlüsselten Apps-Script-Relay-Protokoll.
 
 ## Aufnahme
+
+Im aktuellen Bewerbungsbogen-Dokumentassistenten öffnet **Foto aufnehmen** die
+Handykamera: für Dokumente die Rückkamera, für das Passbild die Frontkamera.
+Das Foto wird anschließend als Vorschau angezeigt. Erst nach dem Häkchen und
+**Aufnahme verwenden** wird es übertragen. **Datei hochladen** öffnet die
+Dateiauswahl. Der ältere Live-Scanner verwendet weiterhin den folgenden Ablauf.
 
 1. Bei `v=1` wird nach einem gültigen QR-Fragment sofort die rückseitige Kamera
    angefordert. Bei `v=2` erscheint zuerst die Dokumentauswahl. Verweigert der

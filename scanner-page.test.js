@@ -66,7 +66,7 @@ test('document wizard keeps capture and file inputs distinct and uses local PDF 
     readFile(new URL('scanner.js', directory), 'utf8'),
     readFile(new URL('file-capture.js', directory), 'utf8'),
   ]);
-  assert.match(html, /id="wizard-camera"/);
+  assert.match(html, /id="wizard-camera"[^>]*>\s*Foto aufnehmen\s*</);
   assert.match(html, /id="wizard-file"/);
   assert.match(html, /id="wizard-file"[^>]*>\s*Datei hochladen\s*</);
   assert.match(html, /id="wizard-file-documents"[^>]*>\s*Dateien\s*</);
@@ -87,8 +87,17 @@ test('document wizard keeps capture and file inputs distinct and uses local PDF 
   assert.ok(mediaInput);
   assert.match(mediaInput, /accept="image\/\*"/);
   assert.doesNotMatch(mediaInput, /application\/pdf|capture=/);
-  assert.match(html, /id="wizard-camera-input"[^>]+capture="environment"/);
-  assert.match(html, /id="wizard-selfie-input"[^>]+capture="user"/);
+  assert.match(
+    html,
+    /id="wizard-camera-input"[^>]+accept="image\/\*"[^>]+capture="environment"/,
+  );
+  assert.match(
+    html,
+    /id="wizard-selfie-input"[^>]+accept="image\/\*"[^>]+capture="user"/,
+  );
+  assert.match(html, /id="review-preview-open"/);
+  assert.match(html, /<input id="consent" type="checkbox"\s*\/>/);
+  assert.match(html, /id="use-capture"[^>]*disabled/);
   assert.match(html, /id="wizard-tax-type"/);
   assert.match(html, /id="upload-progress"[^>]+aria-hidden="true"[^>]+hidden/);
   // The upload bar is the only sign of life while a scan is transferred; it
@@ -118,8 +127,8 @@ test('document wizard keeps capture and file inputs distinct and uses local PDF 
     assert.match(html, new RegExp(`data-document="${documentId}"`));
   }
   // The document card only names the document: no status pill below the
-  // title, and tapping it never starts a capture. Only "Mit Kamera scannen"
-  // opens the camera; a transferred document can still be viewed.
+  // title, and tapping it never starts a capture. Only "Foto aufnehmen"
+  // opens the native camera; a transferred document can still be viewed.
   assert.doesNotMatch(html, /data-status|document-status/);
   assert.doesNotMatch(script, /\[data-status\]|definition\.description/);
   const cardClick = script.match(
@@ -425,34 +434,44 @@ export async function renderPhoneFile() { throw new Error('not used'); }
     directory,
   ).href;
   const source = await readFile(scannerUrl, 'utf8');
+  const pageVersion = source.match(/const PAGE_VERSION = '([^']+)';/)?.[1];
+  assert.ok(pageVersion);
   const instrumentedSource = source
     .replace(
-      "from './scanner-core.js?v=20261130-scan-app-v36';",
+      `from './scanner-core.js?v=${pageVersion}';`,
       `from ${JSON.stringify(scannerCoreUrl)};`,
     )
     .replace(
-      "from './document-recognizer-core.js?v=20261130-scan-app-v36';",
+      `from './document-recognizer-core.js?v=${pageVersion}';`,
       `from ${JSON.stringify(documentRecognizerCoreUrl)};`,
     )
     .replace(
-      "from './document-recognizer.js?v=20261130-scan-app-v36';",
+      `from './document-recognizer.js?v=${pageVersion}';`,
       `from ${JSON.stringify(documentRecognizerStubUrl)};`,
     )
     .replace(
-      "from './relay-client.js?v=20261130-scan-app-v36';",
+      `from './relay-client.js?v=${pageVersion}';`,
       `from ${JSON.stringify(relayClientUrl)};`,
     )
     .replace(
-      "from './file-capture.js?v=20261130-scan-app-v36';",
+      `from './file-capture.js?v=${pageVersion}';`,
       `from ${JSON.stringify(fileCaptureStubUrl)};`,
     )
     .replace(
-      "from './document-detector.js?v=20261130-scan-app-v36';",
+      `from './document-detector.js?v=${pageVersion}';`,
       `from ${JSON.stringify(documentDetectorUrl)};`,
     )
     .replace(
-      "from './document-scanner-controller.js?v=20261130-scan-app-v36';",
+      `from './document-scanner-controller.js?v=${pageVersion}';`,
       `from ${JSON.stringify(documentScannerControllerUrl)};`,
+    )
+    .replace(
+      '    result = await prepareWizardCameraPhoto(file, current, targetSlot);',
+      '    result = await globalThis.__scannerTestPrepareWizardCameraPhoto(file, current, targetSlot);',
+    )
+    .replace(
+      '    const detection = await detectDocumentInStill(',
+      '    const detection = await globalThis.__scannerTestDetectDocumentInStill(',
     )
     .replace(
       '    frozenCapture = freezeGuidedVideoFrame(guideWasGreen);',
@@ -480,6 +499,8 @@ export {
   chooseWizardDocumentFile,
   chooseWizardFileUpload,
   chooseWizardMediaFile,
+  prepareWizardCameraPhoto,
+  updateReviewControls,
   finishDocumentSession,
   capturePhoto,
   handlePageHide,
@@ -644,6 +665,9 @@ export function hiringWizardControlsState() {
     alreadyAvailableHidden: elements.wizardAlreadyAvailable.hidden,
   };
 }
+export function currentWizardDocumentForTest() {
+  return currentWizardDocument();
+}
 export function confirmableCompletedSlotsState() {
   return confirmableCompletedSlots();
 }
@@ -685,6 +709,9 @@ export function reviewControlsState() {
     reviewHidden: elements.review.hidden,
     title: elements.reviewTitle.textContent,
     consent: elements.consentLabel.textContent,
+    consentChecked: elements.consent.checked,
+    confirmDisabled: elements.useCapture.disabled,
+    previewVisible: Boolean(elements.preview.src),
     confirmText: elements.useCapture.textContent,
     repeatText: elements.repeatCapture.textContent,
   };
@@ -884,10 +911,21 @@ export {
     /globalThis\.__scannerTestProduceCapture/,
     'capture processor instrumentation must support Windows line endings',
   );
+  assert.match(
+    instrumentedSource,
+    /result = await globalThis\.__scannerTestPrepareWizardCameraPhoto\(file, current, targetSlot\)/,
+    'native photo preparation must be exercised through the input change event',
+  );
+  assert.match(
+    instrumentedSource,
+    /const detection = await globalThis\.__scannerTestDetectDocumentInStill\(/,
+    'still detection must be controllable while testing photo preparation',
+  );
 
   const originalGlobals = new Map(
     [
       'fetch',
+      'createImageBitmap',
       'cancelAnimationFrame',
       'document',
       'HTMLButtonElement',
@@ -898,6 +936,8 @@ export {
       'screen',
       'window',
       '__scannerTestFreezeCapture',
+      '__scannerTestDetectDocumentInStill',
+      '__scannerTestPrepareWizardCameraPhoto',
       '__scannerTestProduceCapture',
       '__scannerTestWaitForTorchUiPaint',
     ].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]),
@@ -940,6 +980,7 @@ export {
           delete this[name];
         },
       };
+      const listeners = new Map();
       const value = {
         attributes,
         checked: false,
@@ -963,7 +1004,17 @@ export {
         setAttribute(name, value) {
           attributes.set(name, String(value));
         },
-        addEventListener() {},
+        addEventListener(type, listener) {
+          const callbacks = listeners.get(type) || [];
+          callbacks.push(listener);
+          listeners.set(type, callbacks);
+        },
+        dispatchEvent(event) {
+          for (const listener of listeners.get(event.type) || []) {
+            listener.call(this, event);
+          }
+          return true;
+        },
         style,
         textContent: '',
       };
@@ -1044,6 +1095,7 @@ export {
   let exitFullscreenCalls = 0;
   let scanner;
   const documentListeners = new Map();
+  let canvasFactoryHook = null;
   const mockDocument = {
     addEventListener(type, listener) {
       documentListeners.set(type, listener);
@@ -1051,6 +1103,7 @@ export {
     getElementById: element,
     createElement(tagName) {
       assert.equal(tagName, 'canvas');
+      if (canvasFactoryHook) return canvasFactoryHook();
       return {
         height: 0,
         width: 0,
@@ -1103,6 +1156,26 @@ export {
       frozenFrameCalls += 1;
       freezeLiveQualified.push(liveQualified);
       return frozenCapture;
+    });
+    let nextStillDetection = null;
+    const stillDetectionCalls = [];
+    defineGlobal('__scannerTestDetectDocumentInStill', async (decoded, minArea) => {
+      stillDetectionCalls.push({ decoded, minArea });
+      return nextStillDetection;
+    });
+    const nativePhotoCalls = [];
+    defineGlobal('__scannerTestPrepareWizardCameraPhoto', async (file, current, targetSlot) => {
+      nativePhotoCalls.push({ file, documentId: current.id, targetSlot });
+      const bytes = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]);
+      return {
+        quality: { accepted: true, status: 'accepted-for-review' },
+        blob: new Blob([bytes], { type: 'image/jpeg' }),
+        bytes,
+        slot: targetSlot,
+        width: 1200,
+        height: 800,
+        fromFile: true,
+      };
     });
     defineGlobal('__scannerTestProduceCapture', () => {
       captureProcessingCalls += 1;
@@ -1329,8 +1402,6 @@ export {
       'function chooseWizardCamera(',
     );
     assert.ok(cameraChooser);
-    assert.match(cameraChooser, /startDocument\(current\.id\)/);
-    assert.doesNotMatch(cameraChooser, /wizardCameraInput\.click\(\)/);
     assert.equal(
       scanner.wizardFileConsentCopy('police-certificate', {
         pdfBytes: new Uint8Array(1),
@@ -1386,6 +1457,31 @@ export {
       'police-certificate',
       'resume',
     ];
+    scanner.prepareHiringWizardTest(10, 0);
+    const allHiringDocumentIds =
+      scanner.hiringWizardState().availableDocumentIds;
+    let rearCameraInputClicks = 0;
+    let expectedRearClicks = 0;
+    element('wizard-camera-input').click = () => {
+      rearCameraInputClicks += 1;
+    };
+    for (const [index, documentId] of allHiringDocumentIds.entries()) {
+      scanner.prepareHiringWizardTest(10, index);
+      const controls = scanner.hiringWizardControlsState();
+      assert.equal(controls.currentDocumentId, documentId);
+      assert.equal(controls.cameraText, 'Foto aufnehmen', documentId);
+      assert.equal(controls.fileText, 'Datei hochladen', documentId);
+      if (documentId === 'passport-photo') continue;
+      const mediaRequestsBeforeClick = getUserMediaCalls;
+      scanner.chooseWizardCamera();
+      expectedRearClicks += 1;
+      assert.equal(rearCameraInputClicks, expectedRearClicks, documentId);
+      assert.equal(
+        getUserMediaCalls,
+        mediaRequestsBeforeClick,
+        `${documentId} should use the native rear camera input`,
+      );
+    }
     scanner.prepareHiringWizardTest(9, 0);
     assert.deepEqual(
       scanner.hiringWizardState().availableDocumentIds,
@@ -1394,7 +1490,7 @@ export {
     scanner.prepareHiringWizardTest(9, 0, ['identity-document-000001']);
     assert.deepEqual(scanner.hiringWizardControlsState(), {
       currentDocumentId: 'identity-document',
-      cameraText: 'Mit Kamera scannen',
+      cameraText: 'Foto aufnehmen',
       fileText: 'Datei hochladen',
       numberHidden: true,
       numberText: 'Nummer eingeben',
@@ -1514,7 +1610,7 @@ export {
     assert.deepEqual(scanner.hiringWizardControlsState(), {
       currentDocumentId: 'passport-photo',
       cameraText: 'Foto aufnehmen',
-      fileText: 'Foto hochladen',
+      fileText: 'Datei hochladen',
       numberHidden: true,
       numberText: 'Nummer eingeben',
       instructionHidden: true,
@@ -1526,8 +1622,10 @@ export {
       selfieInputClicks += 1;
     };
     const cameraRequestsBeforeSelfie = getUserMediaCalls;
+    const rearClicksBeforeSelfie = rearCameraInputClicks;
     scanner.chooseWizardCamera();
     assert.equal(selfieInputClicks, 1);
+    assert.equal(rearCameraInputClicks, rearClicksBeforeSelfie);
     assert.equal(getUserMediaCalls, cameraRequestsBeforeSelfie);
 
     scanner.prepareHiringWizardTest(9, 5);
@@ -1561,7 +1659,7 @@ export {
     assert.equal(scanner.hiringWizardState().progress, 'Dokument 10 von 10');
     assert.deepEqual(scanner.hiringWizardControlsState(), {
       currentDocumentId: 'resume',
-      cameraText: 'Mit Kamera scannen',
+      cameraText: 'Foto aufnehmen',
       fileText: 'Datei hochladen',
       numberHidden: true,
       numberText: 'Nummer eingeben',
@@ -1581,7 +1679,7 @@ export {
     scanner.backWizardForTest();
     assert.deepEqual(scanner.hiringWizardControlsState(), {
       currentDocumentId: 'resume',
-      cameraText: 'Mit Kamera scannen',
+      cameraText: 'Foto aufnehmen',
       fileText: 'Datei hochladen',
       numberHidden: true,
       numberText: 'Nummer eingeben',
@@ -1692,7 +1790,6 @@ export {
       targetSourceAspectRange: null,
       targetWholeCard: false,
     });
-    assert.match(cameraChooser, /if \(selectionLocked\) openDocument/);
     scanner.advanceAfterFinalizedDocumentSlot('health-back');
     assert.equal(scanner.hiringWizardState().currentDocumentId, 'bank-card');
     // Old sessions that already uploaded the former alternative remain
@@ -2493,6 +2590,111 @@ export {
     await scanner.finishDocumentSession();
     assert.equal(confirmations, 1);
     assert.equal(scanner.documentLifecycleState().state, 'complete');
+
+    // A native rear-camera photo of a set-10 card opens the same explicit
+    // review and consent step before any transfer can be confirmed.
+    scanner.prepareHiringWizardTest(10, 3);
+    const bankPhoto = { name: 'bankkarte.jpg', type: 'image/jpeg', size: 4 };
+    const cameraInput = element('wizard-camera-input');
+    cameraInput.files = [bankPhoto];
+    cameraInput.value = 'bankkarte.jpg';
+    cameraInput.dispatchEvent({ type: 'change' });
+    assert.equal(
+      await waitUntil(() => !scanner.reviewControlsState().reviewHidden),
+      true,
+    );
+    assert.equal(cameraInput.value, '');
+    assert.equal(nativePhotoCalls.length, 1);
+    assert.deepEqual(nativePhotoCalls[0], {
+      file: bankPhoto,
+      documentId: 'bank-card',
+      targetSlot: 'bank-card',
+    });
+    assert.deepEqual(scanner.reviewControlsState(), {
+      reviewHidden: false,
+      title: 'Bankkarte',
+      consent: 'Bitte prüfen Sie, ob das Dokument vollständig und gut lesbar ist.',
+      consentChecked: false,
+      confirmDisabled: true,
+      previewVisible: true,
+      confirmText: 'Aufnahme verwenden',
+      repeatText: 'Neu aufnehmen',
+    });
+    element('consent').checked = true;
+    scanner.updateReviewControls();
+    assert.equal(scanner.reviewControlsState().confirmDisabled, false);
+
+    // Exercise the real still-photo preparation after controlled detection:
+    // a tall bank document is rectified as a bank proof, while uncertain
+    // edges retain the whole native frame and the default bank-card slot.
+    const photoCanvases = [];
+    canvasFactoryHook = () => {
+      const operations = [];
+      const canvas = {
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          save() {},
+          restore() {},
+          beginPath() {},
+          moveTo() {},
+          lineTo() {},
+          closePath() {},
+          clip() { operations.push('clip'); },
+          transform() {},
+          drawImage(...args) { operations.push(`draw:${args.length}`); },
+          fillRect() {},
+          getImageData() {
+            return {
+              width: canvas.width,
+              height: canvas.height,
+              data: new Uint8ClampedArray(canvas.width * canvas.height * 4),
+            };
+          },
+          putImageData() {},
+        }),
+        toBlob(callback) {
+          callback(new Blob([Uint8Array.from([0xff, 0xd8, 0xff, 0xd9])], {
+            type: 'image/jpeg',
+          }));
+        },
+      };
+      photoCanvases.push({ canvas, operations });
+      return canvas;
+    };
+    let closedBitmaps = 0;
+    defineGlobal('createImageBitmap', async () => ({
+      width: 1600,
+      height: 1200,
+      close() { closedBitmaps += 1; },
+    }));
+    const bankDefinition = scanner.currentWizardDocumentForTest();
+    nextStillDetection = {
+      corners: [
+        { x: 550, y: 50 }, { x: 1050, y: 50 },
+        { x: 1050, y: 1150 }, { x: 550, y: 1150 },
+      ],
+    };
+    const croppedBankPhoto = await scanner.prepareWizardCameraPhoto(
+      bankPhoto, bankDefinition, 'bank-card',
+    );
+    assert.equal(croppedBankPhoto.slot, 'bank-proof');
+    assert.ok(photoCanvases[0].operations.includes('clip'));
+    assert.ok(photoCanvases[0].operations.includes('draw:3'));
+    croppedBankPhoto.bytes.fill(0);
+
+    photoCanvases.length = 0;
+    nextStillDetection = null;
+    const uncroppedBankPhoto = await scanner.prepareWizardCameraPhoto(
+      bankPhoto, bankDefinition, 'bank-card',
+    );
+    assert.equal(uncroppedBankPhoto.slot, 'bank-card');
+    assert.ok(photoCanvases[0].operations.includes('draw:9'));
+    assert.ok(!photoCanvases[0].operations.includes('clip'));
+    assert.equal(stillDetectionCalls.length, 2);
+    assert.equal(closedBitmaps, 2);
+    uncroppedBankPhoto.bytes.fill(0);
+    canvasFactoryHook = null;
   } finally {
     for (const [name, descriptor] of originalGlobals) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
@@ -2502,8 +2704,9 @@ export {
 });
 
 test('simplified identity capture shows front and back, then uploads only on "Abschließen"', async () => {
-  const version = '20261130-scan-app-v36';
   const source = await readFile(new URL('scanner.js', directory), 'utf8');
+  const version = source.match(/const PAGE_VERSION = '([^']+)';/)?.[1];
+  assert.ok(version);
   const stub = (code) =>
     `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
   const fileCaptureStubUrl = stub(`
@@ -2938,8 +3141,9 @@ export function identityTestState() {
 });
 
 test('an outdated cached page reloads once under a fresh URL and keeps the QR fragment', async () => {
-  const version = '20261130-scan-app-v36';
   const source = await readFile(new URL('scanner.js', directory), 'utf8');
+  const version = source.match(/const PAGE_VERSION = '([^']+)';/)?.[1];
+  assert.ok(version);
   const stub = (code) =>
     `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
   const emptyModule = stub(
@@ -2970,7 +3174,7 @@ test('an outdated cached page reloads once under a fresh URL and keeps the QR fr
       `from './document-scanner-controller.js?v=${version}';`,
       `from ${JSON.stringify(new URL('document-scanner-controller.js', directory).href)};`,
     );
-  assert.match(instrumented, /const PAGE_VERSION = '20261130-scan-app-v36';/);
+  assert.match(instrumented, new RegExp(`const PAGE_VERSION = '${version}';`));
 
   const originals = ['document', 'window'].map((name) => [
     name,
@@ -3014,10 +3218,10 @@ test('an outdated cached page reloads once under a fresh URL and keeps the QR fr
   try {
     const first = await run('');
     assert.deepEqual(first.replaced, [
-      '/?seite=20261130-scan-app-v36#vG0123456789ABCDEFGHIJ',
+      `/?seite=${version}#vG0123456789ABCDEFGHIJ`,
     ]);
     // Already reloaded once: no loop, a clear message instead.
-    const second = await run('?seite=20261130-scan-app-v36');
+    const second = await run(`?seite=${version}`);
     assert.deepEqual(second.replaced, []);
     assert.match(second.loadingText, /veraltet/);
   } finally {
