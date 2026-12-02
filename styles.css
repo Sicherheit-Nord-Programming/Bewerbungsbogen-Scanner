@@ -968,6 +968,10 @@ button {
   margin: 6px 0 16px;
 }
 
+#review-title {
+  text-align: center;
+}
+
 .capture-processing-card {
   text-align: center;
 }

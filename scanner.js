@@ -44,12 +44,12 @@ import {
   relayPageBackground,
   relayPageLayout,
   scannerDocumentsForSession,
-} from './scanner-core.js?v=20261202-standalone-demo-v39';
+} from './scanner-core.js?v=20261202-review-center-v40';
 import {
   cancelDocumentRecognition,
   disposeDocumentRecognizer,
   recognizeDocumentCanvas,
-} from './document-recognizer.js?v=20261202-standalone-demo-v39';
+} from './document-recognizer.js?v=20261202-review-center-v40';
 import {
   callRelayWithRecovery,
   createPhoneSession,
@@ -64,18 +64,18 @@ import {
   RelayError,
   uploadChunksConcurrently,
   waitForStaticSession,
-} from './relay-client.js?v=20261202-standalone-demo-v39';
+} from './relay-client.js?v=20261202-review-center-v40';
 
 import {
   pickPhoneFiles,
   preloadPhoneFileRenderer,
   renderPhoneFile,
-} from './file-capture.js?v=20261202-standalone-demo-v39';
+} from './file-capture.js?v=20261202-review-center-v40';
 import {
   detectDocument,
   quadAspect,
   quadSize,
-} from './document-detector.js?v=20261202-standalone-demo-v39';
+} from './document-detector.js?v=20261202-review-center-v40';
 import {
   applyDocumentCornerOffsets,
   createDocumentAutoCaptureState,
@@ -88,7 +88,7 @@ import {
   namedDocumentQuad,
   scaleDocumentQuad,
   updateDocumentAutoCaptureState,
-} from './document-scanner-controller.js?v=20261202-standalone-demo-v39';
+} from './document-scanner-controller.js?v=20261202-review-center-v40';
 
 // The QR code opens "/". A browser may still hold an older cached copy of
 // that page, which then loads this newer script (Firebase serves the current
@@ -96,7 +96,7 @@ import {
 // elements, so the page reloads itself once under a fresh URL. The secure
 // fragment is re-attached; bootstrap-hash.js already moved it into memory.
 // index.html carries an element named after its exact version.
-const PAGE_VERSION = '20261202-standalone-demo-v39';
+const PAGE_VERSION = '20261202-review-center-v40';
 const FRESH_PAGE_PARAMETER = 'seite';
 const STANDALONE_PREVIEW_HOST =
   'sicherheit-nord-ausweisscan--scanner-test-a6dnfer6.web.app';
@@ -1977,7 +1977,7 @@ function ensureDocumentDetectorWorker() {
   try {
     const worker = new Worker(
       new URL(
-        './document-scanner-worker.js?v=20261202-standalone-demo-v39',
+        './document-scanner-worker.js?v=20261202-review-center-v40',
         import.meta.url,
       ),
     );
