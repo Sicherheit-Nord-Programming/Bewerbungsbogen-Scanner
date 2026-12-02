@@ -89,6 +89,16 @@ Jeder Aufruf ist ein preflight-freier POST direkt an `e`:
 Der Content-Type lautet `text/plain;charset=UTF-8`. Die Request-Felder
 entsprechen dem verschlüsselten Apps-Script-Relay-Protokoll.
 
+## Vorschau ohne Desktop-App
+
+Auf dem Scanner-Vorschaukanal öffnet `?demo=1` den Bewerbungsbogen-Testmodus
+ohne QR-Kopplung. Die echte Handykamera, die Bestätigung mit Häkchen und die
+Dokumentschritte lassen sich so allein auf dem Handy ausprobieren. Aufnahmen
+und ausgewählte Dateien bleiben im Browser; `claim`, `upload` und `confirm`
+werden in diesem Modus nicht an das Relay gesendet. Der Modus funktioniert
+nur auf dem Scanner-Testkanal, nicht auf der Live-Site. Neuladen startet den
+Test von vorn.
+
 ## Aufnahme
 
 Im aktuellen Bewerbungsbogen-Dokumentassistenten öffnet **Foto aufnehmen** die

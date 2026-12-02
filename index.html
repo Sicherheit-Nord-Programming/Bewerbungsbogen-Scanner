@@ -27,14 +27,14 @@
     <title>Sicherheit Nord</title>
     <!-- scanner.js compares this with its own version (stale-cache guard). -->
     <meta
-      id="page-version-20261202-original-photo-v38"
+      id="page-version-20261202-standalone-demo-v39"
       name="sn-scanner-version"
-      content="20261202-original-photo-v38"
+      content="20261202-standalone-demo-v39"
     />
     <script src="./legacy-redirect.js?v=20261010-tax-id-start-v16"></script>
-    <script src="./bootstrap-hash.js?v=20261202-original-photo-v38"></script>
-    <link rel="stylesheet" href="./styles.css?v=20261202-original-photo-v38" />
-    <script type="module" src="./scanner.js?v=20261202-original-photo-v38"></script>
+    <script src="./bootstrap-hash.js?v=20261202-standalone-demo-v39"></script>
+    <link rel="stylesheet" href="./styles.css?v=20261202-standalone-demo-v39" />
+    <script type="module" src="./scanner.js?v=20261202-standalone-demo-v39"></script>
   </head>
   <body>
     <main id="app" class="app" aria-busy="true">
@@ -66,6 +66,9 @@
           <div class="dashboard-heading">
             <h1 id="dashboard-title" tabindex="-1">Dokumente erfassen</h1>
           </div>
+          <p id="demo-mode-note" class="demo-mode-note" hidden>
+            Testmodus ohne Laptop – Fotos bleiben nur in diesem Browser.
+          </p>
 
           <p id="wizard-progress" class="wizard-progress" aria-live="polite">
             Dokument 1
@@ -696,7 +699,10 @@
 
       <section id="review" class="review" hidden aria-labelledby="review-title">
         <div class="review-card">
-          <h1 id="review-title" tabindex="-1">Vorderseite Personalausweis</h1>
+          <h1 id="review-title" tabindex="-1">Dokument</h1>
+          <p id="demo-review-note" class="demo-mode-note" hidden>
+            Testmodus – dieses Dokument wird nicht übertragen.
+          </p>
           <button
             id="review-preview-open"
             class="preview-frame"
@@ -735,6 +741,9 @@
         <div class="complete-card">
           <div class="done-mark">✓</div>
           <h1>Fertig</h1>
+          <p id="demo-complete-note" class="demo-mode-note" hidden>
+            Test abgeschlossen. Es wurden keine Dokumente übertragen.
+          </p>
         </div>
       </section>
 

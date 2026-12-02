@@ -44,12 +44,12 @@ import {
   relayPageBackground,
   relayPageLayout,
   scannerDocumentsForSession,
-} from './scanner-core.js?v=20261202-original-photo-v38';
+} from './scanner-core.js?v=20261202-standalone-demo-v39';
 import {
   cancelDocumentRecognition,
   disposeDocumentRecognizer,
   recognizeDocumentCanvas,
-} from './document-recognizer.js?v=20261202-original-photo-v38';
+} from './document-recognizer.js?v=20261202-standalone-demo-v39';
 import {
   callRelayWithRecovery,
   createPhoneSession,
@@ -64,18 +64,18 @@ import {
   RelayError,
   uploadChunksConcurrently,
   waitForStaticSession,
-} from './relay-client.js?v=20261202-original-photo-v38';
+} from './relay-client.js?v=20261202-standalone-demo-v39';
 
 import {
   pickPhoneFiles,
   preloadPhoneFileRenderer,
   renderPhoneFile,
-} from './file-capture.js?v=20261202-original-photo-v38';
+} from './file-capture.js?v=20261202-standalone-demo-v39';
 import {
   detectDocument,
   quadAspect,
   quadSize,
-} from './document-detector.js?v=20261202-original-photo-v38';
+} from './document-detector.js?v=20261202-standalone-demo-v39';
 import {
   applyDocumentCornerOffsets,
   createDocumentAutoCaptureState,
@@ -88,7 +88,7 @@ import {
   namedDocumentQuad,
   scaleDocumentQuad,
   updateDocumentAutoCaptureState,
-} from './document-scanner-controller.js?v=20261202-original-photo-v38';
+} from './document-scanner-controller.js?v=20261202-standalone-demo-v39';
 
 // The QR code opens "/". A browser may still hold an older cached copy of
 // that page, which then loads this newer script (Firebase serves the current
@@ -96,8 +96,26 @@ import {
 // elements, so the page reloads itself once under a fresh URL. The secure
 // fragment is re-attached; bootstrap-hash.js already moved it into memory.
 // index.html carries an element named after its exact version.
-const PAGE_VERSION = '20261202-original-photo-v38';
+const PAGE_VERSION = '20261202-standalone-demo-v39';
 const FRESH_PAGE_PARAMETER = 'seite';
+const STANDALONE_PREVIEW_HOST =
+  'sicherheit-nord-ausweisscan--scanner-test-a6dnfer6.web.app';
+
+function isStandalonePreviewMode(location, bootstrapHash) {
+  return (
+    location?.hostname === STANDALONE_PREVIEW_HOST &&
+    new URLSearchParams(location.search).get('demo') === '1' &&
+    !location.hash &&
+    !bootstrapHash
+  );
+}
+
+function callScannerRelay(...args) {
+  if (standalonePreviewActive) {
+    throw new Error('Im Testmodus ist keine Übertragung möglich.');
+  }
+  return callRelayWithRecovery(...args);
+}
 if (!document.getElementById(`page-version-${PAGE_VERSION}`)) {
   const parameters = new URLSearchParams(window.location.search);
   if (parameters.get(FRESH_PAGE_PARAMETER) !== PAGE_VERSION) {
@@ -159,6 +177,7 @@ const elements = Object.fromEntries(
     'loading-hint',
     'dashboard',
     'dashboard-title',
+    'demo-mode-note',
     'document-list',
     'wizard-progress',
     'wizard-meter',
@@ -247,6 +266,7 @@ const elements = Object.fromEntries(
     'capture-processing-retry',
     'review',
     'review-title',
+    'demo-review-note',
     'review-preview-open',
     'preview',
     'consent',
@@ -258,6 +278,7 @@ const elements = Object.fromEntries(
     'fatal',
     'fatal-message',
     'complete',
+    'demo-complete-note',
     'analysis-canvas',
     'capture-canvas',
   ].map((id) => [
@@ -279,6 +300,7 @@ let encryptionKey = null;
 let payloadTransport = 'encrypted-v1';
 let sessionClaimed = false;
 let sessionClosed = false;
+let standalonePreviewActive = false;
 let protocolVersion = '1';
 let captureMode = 'identity-v1';
 let documentSetVersion = 2;
@@ -1955,7 +1977,7 @@ function ensureDocumentDetectorWorker() {
   try {
     const worker = new Worker(
       new URL(
-        './document-scanner-worker.js?v=20261202-original-photo-v38',
+        './document-scanner-worker.js?v=20261202-standalone-demo-v39',
         import.meta.url,
       ),
     );
@@ -2606,7 +2628,9 @@ function showCaptureReview(result, consentCopy) {
       ? `${result.width} / ${result.height}`
       : '';
   elements.reviewTitle.textContent = reviewDocumentTitle();
-  elements.consentLabel.textContent = consentCopy;
+  elements.consentLabel.textContent = standalonePreviewActive
+    ? 'Ich habe die Aufnahme geprüft und möchte im Test fortfahren.'
+    : consentCopy;
   elements.consent.checked = false;
   elements.useCapture.disabled = true;
   const enteredNumber = side === 'tax-id' || result.fromTypedNumber === true;
@@ -4125,7 +4149,7 @@ async function transferPreparedPayload(
   await uploadChunksConcurrently(
     prepared.chunks,
     async (index, chunkBase64) => {
-      await callRelayWithRecovery(
+      await callScannerRelay(
         endpoint,
         'upload',
         {
@@ -4154,7 +4178,7 @@ async function transferPreparedPayload(
   // Keep one continuous upload status instead of looking like an extra wait.
   ui.progress(90);
   for (let attempt = 0; attempt < MAX_FINALIZE_ATTEMPTS; attempt += 1) {
-    const response = await callRelayWithRecovery(
+    const response = await callScannerRelay(
       endpoint,
       'finalize',
       prepared.manifest,
@@ -4205,7 +4229,7 @@ async function transferPreparedPayload(
     await uploadChunksConcurrently(
       missing,
       async (_missingIndex, index) => {
-        await callRelayWithRecovery(
+        await callScannerRelay(
           endpoint,
           'upload',
           {
@@ -4245,7 +4269,7 @@ async function confirmCompletedSession() {
       left.localeCompare(right),
     );
   }
-  const response = await callRelayWithRecovery(
+  const response = await callScannerRelay(
     endpoint,
     'confirm',
     { ...request },
@@ -4294,11 +4318,15 @@ async function useCapture() {
   updateReviewControls();
   // The bar is the only sign of life while the scan travels to the relay
   // (several seconds on mobile data); without it the screen looks frozen.
-  if (!pendingConfirm) setProgress(0);
-  elements.uploadProgress.hidden = pendingConfirm;
+  if (!pendingConfirm && !standalonePreviewActive) setProgress(0);
+  elements.uploadProgress.hidden = pendingConfirm || standalonePreviewActive;
   elements.reviewStatus.textContent = '';
   try {
     if (pendingConfirm) {
+      if (standalonePreviewActive) {
+        completeSession();
+        return;
+      }
       await confirmCompletedSession();
       completeSession();
       return;
@@ -4307,7 +4335,9 @@ async function useCapture() {
       let payloadWidth = acceptedCapture.width;
       let payloadHeight = acceptedCapture.height;
       if (acceptedCapture.originalPhotoFile) {
-        elements.reviewStatus.textContent = 'Foto wird übertragen …';
+        elements.reviewStatus.textContent = standalonePreviewActive
+          ? 'Foto wird lokal geprüft …'
+          : 'Foto wird übertragen …';
         const preparedPhoto = await prepareWizardCameraPhoto(
           acceptedCapture.originalPhotoFile,
           currentWizardDocument(),
@@ -4326,6 +4356,18 @@ async function useCapture() {
         payloadWidth = preparedPhoto.width;
         payloadHeight = preparedPhoto.height;
         applyProfileVisuals();
+      }
+      if (standalonePreviewActive) {
+        const finalizedSide = side;
+        if (
+          acceptedCapture?.singleSidedIdentityPage === true &&
+          isIdentityDocumentSlot(finalizedSide)
+        ) {
+          singleSidedIdentitySlots.add(finalizedSide);
+        }
+        rememberCompletedCapturePreview(finalizedSide);
+        advanceAfterFinalizedDocumentSlot(finalizedSide);
+        return;
       }
       retryPayload = await prepareCapturePayload({
         sessionId,
@@ -4383,7 +4425,10 @@ async function useCapture() {
       acceptedCapture.bytes?.fill(0);
       acceptedCapture.bytes = null;
       elements.reviewStatus.textContent =
-        error?.message || 'Das Foto konnte nicht übertragen werden.';
+        error?.message ||
+        (standalonePreviewActive
+          ? 'Das Foto konnte nicht lokal verarbeitet werden.'
+          : 'Das Foto konnte nicht übertragen werden.');
       return;
     }
     if (!retryPayload && !pendingConfirm && acceptedCapture?.fromFile) {
@@ -4440,6 +4485,11 @@ async function finishDocumentSession() {
     captureMode !== 'documents-v2' ||
     !canCompleteDocumentSession(confirmableCompletedSlots(), documentSetVersion)
   ) {
+    return;
+  }
+
+  if (standalonePreviewActive) {
+    completeSession();
     return;
   }
 
@@ -4517,11 +4567,12 @@ function completeSession(returnToDashboard = false) {
   setCameraViewportMode(false);
   clearCaptureProcessing();
   void disposeDocumentRecognizer();
-  clearScannerResumeCapsule();
+  if (!standalonePreviewActive) clearScannerResumeCapsule();
   clearTimeout(expiryTimer);
   expiryTimer = 0;
   clearRetryPayload();
   clearAcceptedCapture();
+  clearCompletedCapturePreviews();
   clearIdentityCapture();
   encryptionKey = null;
   payloadTransport = 'encrypted-v1';
@@ -5137,8 +5188,52 @@ function takeScannerBootstrapHash() {
   return bootstrapHash;
 }
 
+function startStandalonePreview() {
+  if (
+    !isStandalonePreviewMode(
+      window.location,
+      window.__SN_SCANNER_BOOTSTRAP_HASH__,
+    )
+  ) {
+    return false;
+  }
+  standalonePreviewActive = true;
+  protocolVersion = '2';
+  captureMode = 'documents-v2';
+  documentSetVersion = HIRING_DOCUMENT_SET_VERSION;
+  sessionClaimed = true;
+  sessionClosed = false;
+  pendingConfirm = false;
+  busy = false;
+  wizardIndex = 0;
+  side = 'front';
+  completedSlots.clear();
+  deferredDocumentIds.clear();
+  alreadyAvailableDocumentIds.clear();
+  singleSidedIdentitySlots.clear();
+  selectedDocumentIds.clear();
+  selectionLocked = false;
+  elements.demoModeNote.hidden = false;
+  elements.demoReviewNote.hidden = false;
+  elements.demoCompleteNote.hidden = false;
+  showDashboard();
+  return true;
+}
+
 async function start() {
   try {
+    if (
+      isStandalonePreviewMode(
+        window.location,
+        window.__SN_SCANNER_BOOTSTRAP_HASH__,
+      )
+    ) {
+      if (!window.isSecureContext || !window.crypto?.subtle) {
+        throw new Error('Dieser Browser unterstützt die Kameraerfassung nicht.');
+      }
+      startStandalonePreview();
+      return;
+    }
     let bootstrapHash = takeScannerBootstrapHash();
     let resumeCapsule = loadScannerResumeCapsule();
     if (!window.isSecureContext || !window.crypto?.subtle) {
@@ -5240,7 +5335,7 @@ async function start() {
     let uploadCapability = bootstrap.uploadCapability;
     let claimed;
     try {
-      claimed = await callRelayWithRecovery(
+      claimed = await callScannerRelay(
         endpoint,
         'claim',
         {

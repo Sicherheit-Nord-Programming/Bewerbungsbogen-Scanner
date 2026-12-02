@@ -130,7 +130,13 @@
   });
 
   const liveHash = String(window.location.hash || '');
-  const resume = liveHash ? null : load();
+  const standalonePreview =
+    window.location.hostname ===
+      'sicherheit-nord-ausweisscan--scanner-test-a6dnfer6.web.app' &&
+    new URLSearchParams(window.location.search).get('demo') === '1';
+  // A prior paired scan may have left a resume capsule on this same origin.
+  // Keep it untouched, but never let it turn the local demo back into a relay session.
+  const resume = liveHash || standalonePreview ? null : load();
   const bootstrapHash = liveHash || resume?.bootstrapHash || '';
   if (bootstrapHash) {
     Object.defineProperty(window, '__SN_SCANNER_BOOTSTRAP_HASH__', {

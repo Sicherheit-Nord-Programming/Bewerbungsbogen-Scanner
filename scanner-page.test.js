@@ -100,11 +100,10 @@ test('document wizard keeps capture and file inputs distinct and uses local PDF 
   assert.match(html, /id="use-capture"[^>]*disabled/);
   assert.match(html, /id="wizard-tax-type"/);
   assert.match(html, /id="upload-progress"[^>]+aria-hidden="true"[^>]+hidden/);
-  // The upload bar is the only sign of life while a scan is transferred; it
-  // starts empty for every page and stays hidden for the final confirmation.
+  // The upload bar belongs to relay transfers, never to the local demo.
   assert.match(
     script,
-    /if \(!pendingConfirm\) setProgress\(0\);\s+elements\.uploadProgress\.hidden = pendingConfirm;/,
+    /if \(!pendingConfirm && !standalonePreviewActive\) setProgress\(0\);\s+elements\.uploadProgress\.hidden = pendingConfirm \|\| standalonePreviewActive;/,
   );
   assert.match(
     html,
@@ -338,12 +337,15 @@ test('secure bootstrap fragment and TTL-bound resume capsule survive only the ac
   const createWindow = ({
     redirecting = false,
     hash = '#vG0123456789ABCDEFGHIJ',
+    hostname = 'sicherheit-nord-ausweisscan.web.app',
+    search = '?source=qr',
   } = {}) => {
     const replacements = [];
     const location = {
       hash,
+      hostname,
       pathname: '/scan',
-      search: '?source=qr',
+      search,
     };
     const window = {
       location,
@@ -360,7 +362,7 @@ test('secure bootstrap fragment and TTL-bound resume capsule survive only the ac
   };
 
   const canonical = createWindow();
-  runInNewContext(bootstrapScript, { window: canonical.window });
+  runInNewContext(bootstrapScript, { window: canonical.window, URLSearchParams });
   assert.equal(
     canonical.window.__SN_SCANNER_BOOTSTRAP_HASH__,
     '#vG0123456789ABCDEFGHIJ',
@@ -388,7 +390,7 @@ test('secure bootstrap fragment and TTL-bound resume capsule survive only the ac
   assert.equal('bytes' in serialized, false);
 
   const reloaded = createWindow({ hash: '' });
-  runInNewContext(bootstrapScript, { window: reloaded.window });
+  runInNewContext(bootstrapScript, { window: reloaded.window, URLSearchParams });
   assert.equal(
     reloaded.window.__SN_SCANNER_BOOTSTRAP_HASH__,
     resume.bootstrapHash,
@@ -399,15 +401,33 @@ test('secure bootstrap fragment and TTL-bound resume capsule survive only the ac
   );
   assert.deepEqual(reloaded.replacements, []);
 
+  const demo = createWindow({
+    hash: '',
+    hostname: 'sicherheit-nord-ausweisscan--scanner-test-a6dnfer6.web.app',
+    search: '?demo=1',
+  });
+  runInNewContext(bootstrapScript, { window: demo.window, URLSearchParams });
+  assert.equal(demo.window.__SN_SCANNER_BOOTSTRAP_HASH__, undefined);
+  assert.deepEqual(demo.replacements, []);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(demo.window.__SN_SCANNER_RESUME__.load())),
+    { schemaVersion: 1, ...resume },
+    'Testmodus darf die bestehende echte Sitzung nicht löschen',
+  );
+
+  const liveDemoQuery = createWindow({ hash: '', search: '?demo=1' });
+  runInNewContext(bootstrapScript, { window: liveDemoQuery.window, URLSearchParams });
+  assert.equal(liveDemoQuery.window.__SN_SCANNER_BOOTSTRAP_HASH__, resume.bootstrapHash);
+
   serialized.expiresAt = Date.now() - 1;
   stored.set('sn-id-scanner.resume.v1', JSON.stringify(serialized));
   const expired = createWindow({ hash: '' });
-  runInNewContext(bootstrapScript, { window: expired.window });
+  runInNewContext(bootstrapScript, { window: expired.window, URLSearchParams });
   assert.equal(expired.window.__SN_SCANNER_BOOTSTRAP_HASH__, undefined);
   assert.equal(stored.has('sn-id-scanner.resume.v1'), false);
 
   const legacy = createWindow({ redirecting: true });
-  runInNewContext(bootstrapScript, { window: legacy.window });
+  runInNewContext(bootstrapScript, { window: legacy.window, URLSearchParams });
   assert.equal(legacy.window.__SN_SCANNER_BOOTSTRAP_HASH__, undefined);
   assert.equal(legacy.location.hash, '#vG0123456789ABCDEFGHIJ');
   assert.deepEqual(legacy.replacements, []);
@@ -513,7 +533,12 @@ export {
   chooseWizardDocumentFile,
   chooseWizardFileUpload,
   chooseWizardMediaFile,
+  applyWizardCameraPhoto,
   prepareWizardCameraPhoto,
+  callScannerRelay,
+  isStandalonePreviewMode,
+  standalonePreviewActive,
+  startStandalonePreview,
   updateReviewControls,
   useCapture,
   finishDocumentSession,
@@ -678,6 +703,9 @@ export function finishChromeState() {
     backHidden: elements.wizardBack.hidden,
     finishHidden: elements.documentFinish.hidden,
   };
+}
+export function completedPreviewCountForTest() {
+  return completedCapturePreviews.size;
 }
 export function hiringWizardControlsState() {
   return {
@@ -1029,6 +1057,7 @@ export {
         hidden: false,
         parentElement: { classList: classList(), style: {} },
         pause() {},
+        replaceChildren() {},
         removeAttribute(name) {
           attributes.delete(name);
         },
@@ -1196,10 +1225,12 @@ export {
       return nextStillDetection;
     });
     const nativePhotoCalls = [];
+    const nativePhotoBytes = [];
     let nativePhotoPreparedSlot = null;
     defineGlobal('__scannerTestPrepareWizardCameraPhoto', async (file, current, targetSlot) => {
       nativePhotoCalls.push({ file, documentId: current.id, targetSlot });
       const bytes = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]);
+      nativePhotoBytes.push(bytes);
       return {
         quality: { accepted: true, status: 'accepted-for-review' },
         bytes,
@@ -1237,6 +1268,12 @@ export {
     defineGlobal('window', {
       addEventListener() {},
       clearTimeout,
+      location: {
+        hostname: 'sicherheit-nord-ausweisscan.web.app',
+        search: '',
+        hash: '',
+        pathname: '/',
+      },
       setTimeout,
     });
     const vibrations = [];
@@ -1279,6 +1316,23 @@ export {
     scanner = await import(
       `data:text/javascript;base64,${Buffer.from(instrumentedSource).toString('base64')}`
     );
+    const previewLocation = {
+      hostname: 'sicherheit-nord-ausweisscan--scanner-test-a6dnfer6.web.app',
+      search: '?demo=1',
+      hash: '',
+    };
+    assert.equal(scanner.standalonePreviewActive, false);
+    assert.equal(scanner.isStandalonePreviewMode(previewLocation, ''), true);
+    for (const location of [
+      { ...previewLocation, hostname: 'sicherheit-nord-ausweisscan.web.app' },
+      { ...previewLocation, hostname: 'sicherheit-nord-ausweisscan--scanner-test-a6dnfer6.web.app.evil.test' },
+      { ...previewLocation, hostname: 'sicherheit-nord-ausweisscan--other.web.app' },
+      { ...previewLocation, search: '' },
+      { ...previewLocation, search: '?demo=0' },
+    ]) {
+      assert.equal(scanner.isStandalonePreviewMode(location, ''), false);
+    }
+    assert.equal(scanner.isStandalonePreviewMode(previewLocation, '#vG0123456789ABCDEFGHIJ'), false);
     assert.equal(
       scanner.requiresPostCaptureDocumentChecks({
         slot: 'id-front',
@@ -2788,6 +2842,63 @@ export {
     assert.equal(scanner.reviewControlsState().processingHidden, true);
     assert.equal(scanner.reviewControlsState().confirmDisabled, true);
     assert.equal(nativePhotoCalls.length, 1);
+
+    // The preview-only test session exercises the real review controls while
+    // keeping captured documents entirely on this phone.
+    let unexpectedNetworkCalls = 0;
+    defineGlobal('fetch', async () => {
+      unexpectedNetworkCalls += 1;
+      throw new Error('Der Testmodus darf den Relay-Dienst nicht aufrufen.');
+    });
+    globalThis.window.location = { ...previewLocation, pathname: '/' };
+    await scanner.startStandalonePreview();
+    assert.equal(scanner.standalonePreviewActive, true);
+    assert.throws(
+      () => scanner.callScannerRelay('https://relay.example.test', 'claim', {}),
+      /Testmodus/,
+    );
+    assert.equal(scanner.documentLifecycleState().state, 'dashboard');
+    assert.equal(scanner.hiringWizardState().currentDocumentId, 'identity-document');
+    assert.equal(unexpectedNetworkCalls, 0);
+
+    const demoPhoto = new File(['desktop-frei'], 'ausweis.jpg', {
+      type: 'image/jpeg',
+    });
+    const demoInput = element('wizard-camera-input');
+    demoInput.files = [demoPhoto];
+    demoInput.value = 'ausweis.jpg';
+    scanner.applyWizardCameraPhoto(demoInput);
+    assert.equal(scanner.reviewControlsState().reviewHidden, false);
+    assert.strictEqual(scanner.reviewControlsState().originalPhoto, demoPhoto);
+    assert.equal(scanner.reviewControlsState().confirmDisabled, true);
+    const preparationsBeforeConsent = nativePhotoCalls.length;
+    const payloadsBeforeConsent = preparedCaptureCalls.length;
+    const transfersBeforeConsent = transferredPayloads.length;
+    await scanner.useCapture();
+    assert.equal(nativePhotoCalls.length, preparationsBeforeConsent);
+    assert.equal(unexpectedNetworkCalls, 0);
+
+    element('consent').checked = true;
+    scanner.updateReviewControls();
+    assert.equal(scanner.reviewControlsState().confirmDisabled, false);
+    await scanner.useCapture();
+    assert.equal(nativePhotoCalls.length, preparationsBeforeConsent + 1);
+    assert.strictEqual(nativePhotoCalls.at(-1).file, demoPhoto);
+    assert.equal(preparedCaptureCalls.length, payloadsBeforeConsent);
+    assert.equal(transferredPayloads.length, transfersBeforeConsent);
+    assert.equal(unexpectedNetworkCalls, 0);
+    assert.deepEqual(Array.from(nativePhotoBytes.at(-1)), [0, 0, 0, 0]);
+    assert.equal(scanner.documentLifecycleState().state, 'dashboard');
+    assert.ok(scanner.documentLifecycleState().completedSlots.length > 0);
+    assert.equal(scanner.completedPreviewCountForTest(), 1);
+
+    scanner.prepareHiringWizardTest(10, 11);
+    assert.equal(scanner.documentLifecycleState().finishDisabled, false);
+    await scanner.finishDocumentSession();
+    assert.equal(scanner.documentLifecycleState().state, 'complete');
+    assert.equal(scanner.documentLifecycleState().sessionClosed, true);
+    assert.equal(unexpectedNetworkCalls, 0);
+    assert.equal(scanner.completedPreviewCountForTest(), 0);
   } finally {
     for (const [name, descriptor] of originalGlobals) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
@@ -2952,6 +3063,7 @@ export function identityTestState() {
         focus() {},
         hidden: false,
         pause() {},
+        replaceChildren() {},
         srcObject: null,
         style: {
           setProperty(name, value) {

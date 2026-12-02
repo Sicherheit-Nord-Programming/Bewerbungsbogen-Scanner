@@ -492,6 +492,19 @@ button {
   margin-top: 0;
 }
 
+.demo-mode-note {
+  margin: 12px 0 16px;
+  padding: 11px 14px;
+  border: 1px solid #8da78f;
+  border-radius: 12px;
+  color: #23472f;
+  background: #eaf3e9;
+  font-size: 0.88rem;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: center;
+}
+
 .dashboard-status {
   min-height: 1.25em;
   margin: 10px 0 0;
