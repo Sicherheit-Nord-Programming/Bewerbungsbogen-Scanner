@@ -3911,6 +3911,8 @@ function startNumberEntry(documentId) {
   showNumberEntryStage('forward', { inputOnly: true });
 }
 
+// Covered by scanner-page.test.js while this legacy camera path is retained.
+// oxlint-disable-next-line no-unused-vars
 function startDocument(documentId, pressedCard = null) {
   if (
     busy ||
@@ -5528,7 +5530,7 @@ elements.wizardMediaInput.addEventListener(
 );
 elements.wizardCameraInput.addEventListener(
   'change',
-  () => void applyWizardCameraPhoto(elements.wizardCameraInput),
+  () => applyWizardCameraPhoto(elements.wizardCameraInput),
 );
 elements.wizardSelfieInput.addEventListener(
   'change',
