@@ -93,9 +93,12 @@ entsprechen dem verschlüsselten Apps-Script-Relay-Protokoll.
 
 Im aktuellen Bewerbungsbogen-Dokumentassistenten öffnet **Foto aufnehmen** die
 Handykamera: für Dokumente die Rückkamera, für das Passbild die Frontkamera.
-Das Foto wird anschließend als Vorschau angezeigt. Erst nach dem Häkchen und
-**Aufnahme verwenden** wird es übertragen. **Datei hochladen** öffnet die
-Dateiauswahl. Der ältere Live-Scanner verwendet weiterhin den folgenden Ablauf.
+Die unveränderte Originalaufnahme erscheint sofort in der Vorschau. Erst nach
+dem Häkchen und **Aufnahme verwenden** wird das vollständige Foto für die
+Übertragung als JPEG skaliert und bei Bedarf mit einem Rand versehen; ein
+Zuschnitt oder eine Farbkorrektur findet dabei nicht statt. **Datei hochladen**
+öffnet die Dateiauswahl. Der ältere Live-Scanner verwendet weiterhin den
+folgenden Ablauf.
 
 1. Bei `v=1` wird nach einem gültigen QR-Fragment sofort die rückseitige Kamera
    angefordert. Bei `v=2` erscheint zuerst die Dokumentauswahl. Verweigert der

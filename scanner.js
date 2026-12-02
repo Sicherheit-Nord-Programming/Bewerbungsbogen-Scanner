@@ -44,12 +44,12 @@ import {
   relayPageBackground,
   relayPageLayout,
   scannerDocumentsForSession,
-} from './scanner-core.js?v=20261202-photo-capture-v37';
+} from './scanner-core.js?v=20261202-original-photo-v38';
 import {
   cancelDocumentRecognition,
   disposeDocumentRecognizer,
   recognizeDocumentCanvas,
-} from './document-recognizer.js?v=20261202-photo-capture-v37';
+} from './document-recognizer.js?v=20261202-original-photo-v38';
 import {
   callRelayWithRecovery,
   createPhoneSession,
@@ -64,18 +64,18 @@ import {
   RelayError,
   uploadChunksConcurrently,
   waitForStaticSession,
-} from './relay-client.js?v=20261202-photo-capture-v37';
+} from './relay-client.js?v=20261202-original-photo-v38';
 
 import {
   pickPhoneFiles,
   preloadPhoneFileRenderer,
   renderPhoneFile,
-} from './file-capture.js?v=20261202-photo-capture-v37';
+} from './file-capture.js?v=20261202-original-photo-v38';
 import {
   detectDocument,
   quadAspect,
   quadSize,
-} from './document-detector.js?v=20261202-photo-capture-v37';
+} from './document-detector.js?v=20261202-original-photo-v38';
 import {
   applyDocumentCornerOffsets,
   createDocumentAutoCaptureState,
@@ -88,7 +88,7 @@ import {
   namedDocumentQuad,
   scaleDocumentQuad,
   updateDocumentAutoCaptureState,
-} from './document-scanner-controller.js?v=20261202-photo-capture-v37';
+} from './document-scanner-controller.js?v=20261202-original-photo-v38';
 
 // The QR code opens "/". A browser may still hold an older cached copy of
 // that page, which then loads this newer script (Firebase serves the current
@@ -96,7 +96,7 @@ import {
 // elements, so the page reloads itself once under a fresh URL. The secure
 // fragment is re-attached; bootstrap-hash.js already moved it into memory.
 // index.html carries an element named after its exact version.
-const PAGE_VERSION = '20261202-photo-capture-v37';
+const PAGE_VERSION = '20261202-original-photo-v38';
 const FRESH_PAGE_PARAMETER = 'seite';
 if (!document.getElementById(`page-version-${PAGE_VERSION}`)) {
   const parameters = new URLSearchParams(window.location.search);
@@ -593,6 +593,15 @@ function sideTitle() {
   return activeProfile().title;
 }
 
+function reviewDocumentTitle() {
+  if (protocolVersion === '2' && captureMode === 'documents-v2') {
+    return currentWizardDocument()?.title || sideTitle();
+  }
+  return side === 'front' || side === 'back'
+    ? 'Personalausweis'
+    : sideTitle();
+}
+
 function applyProfileVisuals() {
   const profile = activeProfile();
   const passport = profile.aspectRatio === PASSPORT_ASPECT_RATIO;
@@ -606,7 +615,7 @@ function applyProfileVisuals() {
   elements.preview.parentElement.classList.toggle('is-passport', passport);
   elements.preview.parentElement.classList.toggle('is-tax-id', taxId);
   elements.sideLabel.textContent = sideTitle();
-  elements.reviewTitle.textContent = sideTitle();
+  elements.reviewTitle.textContent = reviewDocumentTitle();
 }
 
 function setCameraMessage(instruction, status = '') {
@@ -1946,7 +1955,7 @@ function ensureDocumentDetectorWorker() {
   try {
     const worker = new Worker(
       new URL(
-        './document-scanner-worker.js?v=20261202-photo-capture-v37',
+        './document-scanner-worker.js?v=20261202-original-photo-v38',
         import.meta.url,
       ),
     );
@@ -2589,10 +2598,14 @@ function showCaptureReview(result, consentCopy) {
   clearCaptureProcessing();
   previewUrl = URL.createObjectURL(result.blob);
   elements.preview.src = previewUrl;
-  if (result.width && result.height) {
-    elements.preview.parentElement.style.aspectRatio = `${result.width} / ${result.height}`;
-  }
-  elements.reviewTitle.textContent = sideTitle();
+  const originalPhoto = result.originalPhotoFile instanceof Blob;
+  elements.preview.parentElement.classList.toggle('is-original-photo', originalPhoto);
+  elements.preview.parentElement.style.aspectRatio = originalPhoto
+    ? 'auto'
+    : result.width && result.height
+      ? `${result.width} / ${result.height}`
+      : '';
+  elements.reviewTitle.textContent = reviewDocumentTitle();
   elements.consentLabel.textContent = consentCopy;
   elements.consent.checked = false;
   elements.useCapture.disabled = true;
@@ -3090,9 +3103,9 @@ function closeExpandedDocumentPreview({ restoreFocus = true } = {}) {
 function openReviewPreview() {
   if (state !== 'review' || elements.review.hidden || !previewUrl) return;
   expandedPreviewFocusTarget = elements.reviewPreviewOpen;
-  elements.imagePreviewTitle.textContent = `${sideTitle()} – große Ansicht`;
+  elements.imagePreviewTitle.textContent = reviewDocumentTitle();
   elements.imagePreviewImage.src = previewUrl;
-  elements.imagePreviewImage.alt = `Große Vorschau: ${sideTitle()}`;
+  elements.imagePreviewImage.alt = `Große Vorschau: ${reviewDocumentTitle()}`;
   elements.review.inert = true;
   elements.review.setAttribute('aria-hidden', 'true');
   elements.imagePreview.hidden = false;
@@ -3103,7 +3116,7 @@ function openExpandedDocumentPreview(documentDefinition, slot, focusTarget) {
   const preview = completedCapturePreviews.get(slot);
   if (!preview) return;
   expandedPreviewFocusTarget = focusTarget;
-  elements.imagePreviewTitle.textContent = `${documentDefinition.title} – ${documentSlotLabel(slot)}`;
+  elements.imagePreviewTitle.textContent = documentDefinition.title;
   elements.imagePreviewImage.src = preview.url;
   elements.imagePreviewImage.alt = `${documentSlotLabel(slot)} ${documentDefinition.title}`;
   elements.documentPreview.inert = true;
@@ -3277,13 +3290,14 @@ function renderDashboard() {
   });
   elements.dashboardTitle.textContent = current
     ? 'Dokumente erfassen'
-    : 'Bereit zum Abschließen';
-  // While a document is open the heading only stays for screen readers; the
-  // document card itself names what to capture.
-  elements.dashboardTitle.classList.toggle('visually-hidden', Boolean(current));
+    : 'Fertig';
+  // The document card or the finish button already provides the visible name.
+  elements.dashboardTitle.classList.add('visually-hidden');
+  elements.wizardProgress.hidden = !current;
   elements.wizardProgress.textContent = current
     ? `Dokument ${wizardIndex + 1} von ${documents.length}`
-    : `${documents.length} Schritte bearbeitet`;
+    : '';
+  elements.wizardMeter.hidden = !current;
   elements.wizardMeter.max = documents.length;
   elements.wizardMeter.value = wizardIndex;
   // No per-document "Vorderseite …: Scannen oder eine Datei …" text: the two
@@ -3370,10 +3384,7 @@ function chooseWizardCamera() {
   elements.wizardCameraInput.click();
 }
 
-// The phone's native camera returns an image file. Prepare that photo as a
-// camera capture, not as an uploaded document: card sides and single-sided
-// identity pages still depend on the photographed document's shape.
-async function prepareWizardCameraPhoto(file, current, targetSlot) {
+function validateWizardCameraPhoto(file) {
   if (
     !file ||
     file.size < 1 ||
@@ -3383,6 +3394,13 @@ async function prepareWizardCameraPhoto(file, current, targetSlot) {
   ) {
     throw new Error('Bitte ein Foto bis 30 MB aufnehmen.');
   }
+}
+
+// Keep the full camera photo. The relay still needs a bounded JPEG with the
+// page shape for this slot, so only scale and pad it after the applicant has
+// reviewed and confirmed the untouched original.
+async function prepareWizardCameraPhoto(file, current, targetSlot) {
+  validateWizardCameraPhoto(file);
   let decoded;
   try {
     decoded = await imageSourceFromFile(file);
@@ -3391,9 +3409,7 @@ async function prepareWizardCameraPhoto(file, current, targetSlot) {
       'Dieses Foto kann auf diesem Handy nicht geöffnet werden. Bitte ein JPG- oder PNG-Foto aufnehmen.',
     );
   }
-  const cropped = document.createElement('canvas');
   let pageCanvas = null;
-  let pixels = null;
   try {
     if (
       !decoded.width ||
@@ -3402,13 +3418,15 @@ async function prepareWizardCameraPhoto(file, current, targetSlot) {
     ) {
       throw new Error('Das Foto hat eine zu hohe Auflösung.');
     }
-    const detection = await detectDocumentInStill(
-      decoded,
-      documentMinAreaShare(targetSlot, { final: true }),
-    );
-    let nativeWidth;
-    let nativeHeight;
-    let context;
+    const detection =
+      targetSlot === 'passport-photo'
+        ? null
+        : await detectDocumentInStill(
+            decoded,
+            documentMinAreaShare(targetSlot, { final: true }),
+          );
+    let detectedWidth = 0;
+    let detectedHeight = 0;
     if (detection?.corners) {
       const measured = quadSize(detection.corners);
       const aspect =
@@ -3418,62 +3436,21 @@ async function prepareWizardCameraPhoto(file, current, targetSlot) {
         maximumLongEdge: MAX_CAPTURE_LONG_EDGE,
         minimumLongEdge: 1_200,
       });
-      nativeWidth = layout.width;
-      nativeHeight = layout.height;
-      cropped.width = nativeWidth;
-      cropped.height = nativeHeight;
-      context = cropped.getContext('2d', {
-        alpha: false,
-        willReadFrequently: true,
-      });
-      if (!context) throw new Error('Das Foto konnte nicht verarbeitet werden.');
-      context.imageSmoothingEnabled = true;
-      context.imageSmoothingQuality = 'high';
-      drawPerspectiveQuadAsRectangle(
-        context,
-        decoded.source,
-        namedDocumentQuad(detection.corners),
-        nativeWidth,
-        nativeHeight,
-      );
-      pixels = context.getImageData(0, 0, nativeWidth, nativeHeight);
-      enhanceScanPixels(pixels);
-      context.putImageData(pixels, 0, 0);
-      pixels.data.fill(0);
-      pixels = null;
-    } else {
-      // Weak edges should not discard a photo. Keep the entire camera frame
-      // for the applicant to judge in the confirmation preview.
-      const scale = Math.min(
-        1,
-        MAX_CAPTURE_LONG_EDGE / Math.max(decoded.width, decoded.height),
-      );
-      nativeWidth = Math.max(1, Math.round(decoded.width * scale));
-      nativeHeight = Math.max(1, Math.round(decoded.height * scale));
-      cropped.width = nativeWidth;
-      cropped.height = nativeHeight;
-      context = cropped.getContext('2d', { alpha: false });
-      if (!context) throw new Error('Das Foto konnte nicht verarbeitet werden.');
-      context.imageSmoothingEnabled = true;
-      context.imageSmoothingQuality = 'high';
-      context.drawImage(
-        decoded.source,
-        0,
-        0,
-        decoded.width,
-        decoded.height,
-        0,
-        0,
-        nativeWidth,
-        nativeHeight,
-      );
+      detectedWidth = layout.width;
+      detectedHeight = layout.height;
     }
     const outputSlot = detection?.corners
       ? automaticCaptureSlot(current, completedSlots, targetSlot, {
-          width: nativeWidth,
-          height: nativeHeight,
+          width: detectedWidth,
+          height: detectedHeight,
         })
       : targetSlot;
+    const scale = Math.min(
+      1,
+      MAX_CAPTURE_LONG_EDGE / Math.max(decoded.width, decoded.height),
+    );
+    const nativeWidth = Math.max(1, Math.round(decoded.width * scale));
+    const nativeHeight = Math.max(1, Math.round(decoded.height * scale));
     const page = relayPageLayout(outputSlot, nativeWidth, nativeHeight);
     pageCanvas = document.createElement('canvas');
     pageCanvas.width = page.width;
@@ -3485,11 +3462,11 @@ async function prepareWizardCameraPhoto(file, current, targetSlot) {
     pageContext.imageSmoothingEnabled = true;
     pageContext.imageSmoothingQuality = 'high';
     pageContext.drawImage(
-      cropped,
+      decoded.source,
       0,
       0,
-      nativeWidth,
-      nativeHeight,
+      decoded.width,
+      decoded.height,
       page.x,
       page.y,
       page.drawWidth,
@@ -3498,23 +3475,19 @@ async function prepareWizardCameraPhoto(file, current, targetSlot) {
     const encoded = await canvasToJpeg(pageCanvas);
     return {
       quality: { accepted: true, status: 'accepted-for-review' },
-      blob: encoded.blob,
       bytes: encoded.bytes,
       slot: outputSlot,
       singleSidedIdentityPage:
         Boolean(detection?.corners) &&
         isIdentityDocumentSlot(outputSlot) &&
-        isSingleSidedIdentityCapture(nativeWidth, nativeHeight),
-      uncropped: !detection?.corners,
+        isSingleSidedIdentityCapture(detectedWidth, detectedHeight),
       width: page.width,
       height: page.height,
-      fromFile: true,
+      sourceWidth: decoded.width,
+      sourceHeight: decoded.height,
     };
   } finally {
-    if (pixels) pixels.data.fill(0);
     decoded.close();
-    cropped.width = 0;
-    cropped.height = 0;
     if (pageCanvas) {
       pageCanvas.width = 0;
       pageCanvas.height = 0;
@@ -3522,7 +3495,7 @@ async function prepareWizardCameraPhoto(file, current, targetSlot) {
   }
 }
 
-async function applyWizardCameraPhoto(input) {
+function applyWizardCameraPhoto(input) {
   const file = input.files?.[0];
   input.value = '';
   const current = currentWizardDocument();
@@ -3537,48 +3510,32 @@ async function applyWizardCameraPhoto(input) {
     return;
   const targetSlot = cameraTargetSlot(current);
   if (!targetSlot) return;
-  busy = true;
-  elements.app.setAttribute('aria-busy', 'true');
-  elements.dashboardStatus.textContent = '';
-  renderDashboard();
-  elements.dashboard.hidden = true;
-  showCaptureProcessing({ profile: profileForSlot(targetSlot) });
-  elements.captureProcessingTitle.textContent = 'Foto wird vorbereitet';
-  elements.captureProcessingStatus.textContent =
-    'Die Aufnahme wird verarbeitet …';
-  let result = null;
-  let failed = false;
   try {
-    result = await prepareWizardCameraPhoto(file, current, targetSlot);
-    if (sessionClosed) return;
-    clearAcceptedCapture();
-    selectedDocumentIds.clear();
-    selectedDocumentIds.add(current.id);
-    selectionLocked = true;
-    side = result.slot;
-    applyProfileVisuals();
-    showCaptureReview(result, wizardFileConsentCopy(side, result));
-    if (result.uncropped) {
-      elements.reviewStatus.textContent =
-        'Der Dokumentrand wurde nicht erkannt. Bitte prüfen Sie besonders, ob die Aufnahme groß und gut lesbar ist.';
-    }
-    result = null;
+    validateWizardCameraPhoto(file);
   } catch (error) {
-    if (!sessionClosed) {
-      failed = true;
-      clearCaptureProcessing();
-      elements.dashboard.hidden = false;
-      elements.dashboardStatus.textContent =
-        error?.message || 'Das Foto konnte nicht geöffnet werden.';
-    }
-  } finally {
-    result?.bytes?.fill(0);
-    busy = false;
-    elements.app.setAttribute('aria-busy', 'false');
-    if (state === 'dashboard') renderDashboard();
-    updateReviewControls();
-    if (failed) elements.wizardCamera.focus({ preventScroll: true });
+    elements.dashboardStatus.textContent = error.message;
+    elements.wizardCamera.focus({ preventScroll: true });
+    return;
   }
+  clearAcceptedCapture();
+  selectedDocumentIds.clear();
+  selectedDocumentIds.add(current.id);
+  selectionLocked = true;
+  side = targetSlot;
+  applyProfileVisuals();
+  elements.dashboard.hidden = true;
+  showCaptureReview(
+    {
+      blob: file,
+      originalPhotoFile: file,
+      bytes: null,
+      slot: targetSlot,
+      fromFile: true,
+      quality: { accepted: true, status: 'accepted-for-review' },
+    },
+    wizardFileConsentCopy(targetSlot, {}),
+  );
+  updateReviewControls();
 }
 
 function setWizardFileSourcesOpen(open) {
@@ -4347,6 +4304,29 @@ async function useCapture() {
       return;
     }
     if (!retryPayload) {
+      let payloadWidth = acceptedCapture.width;
+      let payloadHeight = acceptedCapture.height;
+      if (acceptedCapture.originalPhotoFile) {
+        elements.reviewStatus.textContent = 'Foto wird übertragen …';
+        const preparedPhoto = await prepareWizardCameraPhoto(
+          acceptedCapture.originalPhotoFile,
+          currentWizardDocument(),
+          side,
+        );
+        if (sessionClosed) {
+          preparedPhoto.bytes.fill(0);
+          return;
+        }
+        side = preparedPhoto.slot;
+        acceptedCapture.bytes = preparedPhoto.bytes;
+        acceptedCapture.singleSidedIdentityPage =
+          preparedPhoto.singleSidedIdentityPage;
+        acceptedCapture.width = preparedPhoto.sourceWidth;
+        acceptedCapture.height = preparedPhoto.sourceHeight;
+        payloadWidth = preparedPhoto.width;
+        payloadHeight = preparedPhoto.height;
+        applyProfileVisuals();
+      }
       retryPayload = await prepareCapturePayload({
         sessionId,
         phoneSession,
@@ -4354,8 +4334,8 @@ async function useCapture() {
         protocolVersion,
         jpegBytes: acceptedCapture.bytes,
         pdfBytes: acceptedCapture.pdfBytes,
-        width: acceptedCapture.width,
-        height: acceptedCapture.height,
+        width: payloadWidth,
+        height: payloadHeight,
       });
       acceptedCapture.bytes = null;
     }
@@ -4379,7 +4359,7 @@ async function useCapture() {
       clearAcceptedCapture();
       side = 'back';
       elements.sideLabel.textContent = sideTitle();
-      elements.reviewTitle.textContent = sideTitle();
+      elements.reviewTitle.textContent = reviewDocumentTitle();
       elements.review.hidden = true;
       elements.cameraStage.hidden = false;
       state = 'scanning';
@@ -4397,6 +4377,13 @@ async function useCapture() {
     if (sessionClosed) return;
     if (error instanceof RelayError && !error.retryable) {
       fail(error.message);
+      return;
+    }
+    if (!retryPayload && !pendingConfirm && acceptedCapture?.originalPhotoFile) {
+      acceptedCapture.bytes?.fill(0);
+      acceptedCapture.bytes = null;
+      elements.reviewStatus.textContent =
+        error?.message || 'Das Foto konnte nicht übertragen werden.';
       return;
     }
     if (!retryPayload && !pendingConfirm && acceptedCapture?.fromFile) {
@@ -5450,7 +5437,7 @@ elements.wizardCameraInput.addEventListener(
 );
 elements.wizardSelfieInput.addEventListener(
   'change',
-  () => void applyWizardFile(elements.wizardSelfieInput),
+  () => applyWizardCameraPhoto(elements.wizardSelfieInput),
 );
 elements.wizardTaxType.addEventListener('click', () => {
   if (busy || !sessionClaimed || sessionClosed || pendingConfirm) return;

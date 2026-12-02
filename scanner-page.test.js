@@ -184,6 +184,12 @@ test('document wizard keeps capture and file inputs distinct and uses local PDF 
     html.match(/id="document-finish"[\s\S]*?<\/div>/)?.[0] || '',
     /id="dashboard-status"/,
   );
+  assert.ok(
+    html.indexOf('id="document-finish"') <
+      html.indexOf('<nav class="wizard-navigation"'),
+    'Fertig steht vor der Navigation, damit Zurück darunter erscheint',
+  );
+  assert.doesNotMatch(html, /Bereit zum Abschluss|Schritte bearbeitet/);
   assert.match(html, /default-src 'none'/);
   assert.doesNotMatch(html, /<script[^>]+src="https:/);
   assert.match(script, /const UPLOAD_CONCURRENCY = 8;/);
@@ -466,12 +472,20 @@ export async function renderPhoneFile() { throw new Error('not used'); }
       `from ${JSON.stringify(documentScannerControllerUrl)};`,
     )
     .replace(
-      '    result = await prepareWizardCameraPhoto(file, current, targetSlot);',
-      '    result = await globalThis.__scannerTestPrepareWizardCameraPhoto(file, current, targetSlot);',
+      'const preparedPhoto = await prepareWizardCameraPhoto(',
+      'const preparedPhoto = await globalThis.__scannerTestPrepareWizardCameraPhoto(',
     )
     .replace(
-      '    const detection = await detectDocumentInStill(',
-      '    const detection = await globalThis.__scannerTestDetectDocumentInStill(',
+      'retryPayload = await prepareCapturePayload({',
+      'retryPayload = await globalThis.__scannerTestPrepareCapturePayload({',
+    )
+    .replace(
+      '    await transferPreparedPayload(retryPayload);',
+      '    await globalThis.__scannerTestTransferPreparedPayload(retryPayload);',
+    )
+    .replace(
+      '        : await detectDocumentInStill(',
+      '        : await globalThis.__scannerTestDetectDocumentInStill(',
     )
     .replace(
       '    frozenCapture = freezeGuidedVideoFrame(guideWasGreen);',
@@ -501,6 +515,7 @@ export {
   chooseWizardMediaFile,
   prepareWizardCameraPhoto,
   updateReviewControls,
+  useCapture,
   finishDocumentSession,
   capturePhoto,
   handlePageHide,
@@ -653,6 +668,17 @@ export function hiringWizardState() {
     slotAspectRatio: SLOT_PROFILES['police-certificate'].aspectRatio,
   };
 }
+export function finishChromeState() {
+  return {
+    title: elements.dashboardTitle.textContent,
+    titleHidden: elements.dashboardTitle.classList.contains('visually-hidden'),
+    progress: elements.wizardProgress.textContent,
+    progressHidden: elements.wizardProgress.hidden,
+    meterHidden: elements.wizardMeter.hidden,
+    backHidden: elements.wizardBack.hidden,
+    finishHidden: elements.documentFinish.hidden,
+  };
+}
 export function hiringWizardControlsState() {
   return {
     currentDocumentId: currentWizardDocument()?.id ?? null,
@@ -714,6 +740,10 @@ export function reviewControlsState() {
     previewVisible: Boolean(elements.preview.src),
     confirmText: elements.useCapture.textContent,
     repeatText: elements.repeatCapture.textContent,
+    originalPhoto: acceptedCapture?.originalPhotoFile ?? null,
+    previewBlob: acceptedCapture?.blob ?? null,
+    processingHidden: elements.captureProcessing.hidden,
+    originalPhotoStyle: elements.preview.parentElement.classList.contains('is-original-photo'),
   };
 }
 export function advanceIdentityOnlyDashboardTest() {
@@ -913,12 +943,12 @@ export {
   );
   assert.match(
     instrumentedSource,
-    /result = await globalThis\.__scannerTestPrepareWizardCameraPhoto\(file, current, targetSlot\)/,
-    'native photo preparation must be exercised through the input change event',
+    /const preparedPhoto = await globalThis\.__scannerTestPrepareWizardCameraPhoto\(/,
+    'native photo preparation must run only after review consent',
   );
   assert.match(
     instrumentedSource,
-    /const detection = await globalThis\.__scannerTestDetectDocumentInStill\(/,
+    /: await globalThis\.__scannerTestDetectDocumentInStill\(/,
     'still detection must be controllable while testing photo preparation',
   );
 
@@ -938,6 +968,8 @@ export {
       '__scannerTestFreezeCapture',
       '__scannerTestDetectDocumentInStill',
       '__scannerTestPrepareWizardCameraPhoto',
+      '__scannerTestPrepareCapturePayload',
+      '__scannerTestTransferPreparedPayload',
       '__scannerTestProduceCapture',
       '__scannerTestWaitForTorchUiPaint',
     ].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]),
@@ -1164,18 +1196,29 @@ export {
       return nextStillDetection;
     });
     const nativePhotoCalls = [];
+    let nativePhotoPreparedSlot = null;
     defineGlobal('__scannerTestPrepareWizardCameraPhoto', async (file, current, targetSlot) => {
       nativePhotoCalls.push({ file, documentId: current.id, targetSlot });
       const bytes = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]);
       return {
         quality: { accepted: true, status: 'accepted-for-review' },
-        blob: new Blob([bytes], { type: 'image/jpeg' }),
         bytes,
-        slot: targetSlot,
+        slot: nativePhotoPreparedSlot || targetSlot,
+        singleSidedIdentityPage: false,
         width: 1200,
         height: 800,
-        fromFile: true,
+        sourceWidth: 1600,
+        sourceHeight: 1200,
       };
+    });
+    const preparedCaptureCalls = [];
+    defineGlobal('__scannerTestPrepareCapturePayload', async (options) => {
+      preparedCaptureCalls.push(options);
+      return { side: options.side, chunks: ['photo-chunk'] };
+    });
+    const transferredPayloads = [];
+    defineGlobal('__scannerTestTransferPreparedPayload', async (payload) => {
+      transferredPayloads.push(payload);
     });
     defineGlobal('__scannerTestProduceCapture', () => {
       captureProcessingCalls += 1;
@@ -1436,6 +1479,15 @@ export {
     assert.equal(scanner.hiringWizardState().instructionHidden, true);
     assert.equal(scanner.documentLifecycleState().finishHidden, false);
     assert.equal(scanner.documentLifecycleState().finishDisabled, false);
+    assert.deepEqual(scanner.finishChromeState(), {
+      title: 'Fertig',
+      titleHidden: true,
+      progress: '',
+      progressHidden: true,
+      meterHidden: true,
+      backHidden: false,
+      finishHidden: false,
+    });
     // Set 4 laptops keep their five steps without the Führungszeugnis.
     scanner.prepareHiringWizardTest(4, 4);
     assert.deepEqual(
@@ -2594,39 +2646,59 @@ export {
     // A native rear-camera photo of a set-10 card opens the same explicit
     // review and consent step before any transfer can be confirmed.
     scanner.prepareHiringWizardTest(10, 3);
-    const bankPhoto = { name: 'bankkarte.jpg', type: 'image/jpeg', size: 4 };
+    const bankPhoto = new File(
+      [Uint8Array.from([0xff, 0xd8, 0xff, 0xd9])],
+      'bankkarte.jpg',
+      { type: 'image/jpeg' },
+    );
     const cameraInput = element('wizard-camera-input');
     cameraInput.files = [bankPhoto];
     cameraInput.value = 'bankkarte.jpg';
     cameraInput.dispatchEvent({ type: 'change' });
-    assert.equal(
-      await waitUntil(() => !scanner.reviewControlsState().reviewHidden),
-      true,
-    );
+    assert.equal(scanner.reviewControlsState().reviewHidden, false);
     assert.equal(cameraInput.value, '');
-    assert.equal(nativePhotoCalls.length, 1);
-    assert.deepEqual(nativePhotoCalls[0], {
-      file: bankPhoto,
-      documentId: 'bank-card',
-      targetSlot: 'bank-card',
-    });
-    assert.deepEqual(scanner.reviewControlsState(), {
+    assert.equal(nativePhotoCalls.length, 0);
+    assert.equal(preparedCaptureCalls.length, 0);
+    assert.equal(transferredPayloads.length, 0);
+    const { originalPhoto, previewBlob, ...bankReview } = scanner.reviewControlsState();
+    assert.strictEqual(originalPhoto, bankPhoto);
+    assert.strictEqual(previewBlob, bankPhoto);
+    assert.deepEqual(bankReview, {
       reviewHidden: false,
-      title: 'Bankkarte',
+      title: 'Bankverbindung',
       consent: 'Bitte prüfen Sie, ob das Dokument vollständig und gut lesbar ist.',
       consentChecked: false,
       confirmDisabled: true,
       previewVisible: true,
       confirmText: 'Aufnahme verwenden',
       repeatText: 'Neu aufnehmen',
+      processingHidden: true,
+      originalPhotoStyle: true,
     });
+    await scanner.useCapture();
+    assert.equal(nativePhotoCalls.length, 0, 'without consent the photo stays untouched');
+    assert.equal(transferredPayloads.length, 0);
+    const bankDefinition = scanner.currentWizardDocumentForTest();
     element('consent').checked = true;
     scanner.updateReviewControls();
     assert.equal(scanner.reviewControlsState().confirmDisabled, false);
+    nativePhotoPreparedSlot = 'bank-proof';
+    await scanner.useCapture();
+    assert.equal(nativePhotoCalls.length, 1);
+    assert.deepEqual(nativePhotoCalls[0], {
+      file: bankPhoto,
+      documentId: 'bank-card',
+      targetSlot: 'bank-card',
+    });
+    assert.equal(preparedCaptureCalls.length, 1);
+    assert.equal(preparedCaptureCalls[0].side, 'bank-proof');
+    assert.deepEqual(Array.from(preparedCaptureCalls[0].jpegBytes), [0xff, 0xd8, 0xff, 0xd9]);
+    assert.equal(transferredPayloads.length, 1);
+    assert.equal(transferredPayloads[0].side, 'bank-proof');
 
-    // Exercise the real still-photo preparation after controlled detection:
-    // a tall bank document is rectified as a bank proof, while uncertain
-    // edges retain the whole native frame and the default bank-card slot.
+    // Controlled detection may route a tall bank document to bank-proof.
+    // The relay JPEG keeps the entire camera frame in both routing cases.
+    scanner.prepareHiringWizardTest(10, 3);
     const photoCanvases = [];
     canvasFactoryHook = () => {
       const operations = [];
@@ -2641,17 +2713,18 @@ export {
           lineTo() {},
           closePath() {},
           clip() { operations.push('clip'); },
-          transform() {},
-          drawImage(...args) { operations.push(`draw:${args.length}`); },
+          transform() { operations.push('transform'); },
+          drawImage(...args) { operations.push({ draw: args }); },
           fillRect() {},
           getImageData() {
+            operations.push('getImageData');
             return {
               width: canvas.width,
               height: canvas.height,
               data: new Uint8ClampedArray(canvas.width * canvas.height * 4),
             };
           },
-          putImageData() {},
+          putImageData() { operations.push('putImageData'); },
         }),
         toBlob(callback) {
           callback(new Blob([Uint8Array.from([0xff, 0xd8, 0xff, 0xd9])], {
@@ -2668,20 +2741,22 @@ export {
       height: 1200,
       close() { closedBitmaps += 1; },
     }));
-    const bankDefinition = scanner.currentWizardDocumentForTest();
     nextStillDetection = {
       corners: [
         { x: 550, y: 50 }, { x: 1050, y: 50 },
         { x: 1050, y: 1150 }, { x: 550, y: 1150 },
       ],
     };
-    const croppedBankPhoto = await scanner.prepareWizardCameraPhoto(
+    const routedBankPhoto = await scanner.prepareWizardCameraPhoto(
       bankPhoto, bankDefinition, 'bank-card',
     );
-    assert.equal(croppedBankPhoto.slot, 'bank-proof');
-    assert.ok(photoCanvases[0].operations.includes('clip'));
-    assert.ok(photoCanvases[0].operations.includes('draw:3'));
-    croppedBankPhoto.bytes.fill(0);
+    assert.equal(routedBankPhoto.slot, 'bank-proof');
+    assert.equal(routedBankPhoto.sourceWidth, 1600);
+    assert.equal(routedBankPhoto.sourceHeight, 1200);
+    assert.equal(photoCanvases.length, 1);
+    assert.deepEqual(photoCanvases[0].operations.find((op) => op.draw)?.draw.slice(1, 5), [0, 0, 1600, 1200]);
+    assert.ok(!photoCanvases[0].operations.some((op) => typeof op === 'string' && /clip|transform|getImageData|putImageData/.test(op)));
+    routedBankPhoto.bytes.fill(0);
 
     photoCanvases.length = 0;
     nextStillDetection = null;
@@ -2689,12 +2764,30 @@ export {
       bankPhoto, bankDefinition, 'bank-card',
     );
     assert.equal(uncroppedBankPhoto.slot, 'bank-card');
-    assert.ok(photoCanvases[0].operations.includes('draw:9'));
-    assert.ok(!photoCanvases[0].operations.includes('clip'));
+    assert.equal(photoCanvases.length, 1);
+    assert.deepEqual(photoCanvases[0].operations.find((op) => op.draw)?.draw.slice(1, 5), [0, 0, 1600, 1200]);
+    assert.ok(!photoCanvases[0].operations.some((op) => typeof op === 'string' && /clip|transform|getImageData|putImageData/.test(op)));
     assert.equal(stillDetectionCalls.length, 2);
     assert.equal(closedBitmaps, 2);
     uncroppedBankPhoto.bytes.fill(0);
     canvasFactoryHook = null;
+
+    // The front-camera Passbild follows the same immediate original review.
+    scanner.prepareHiringWizardTest(10, 1);
+    const passbild = new File(['original-passbild'], 'passbild.jpg', {
+      type: 'image/jpeg',
+    });
+    const selfieInput = element('wizard-selfie-input');
+    selfieInput.files = [passbild];
+    selfieInput.value = 'passbild.jpg';
+    selfieInput.dispatchEvent({ type: 'change' });
+    assert.equal(scanner.reviewControlsState().reviewHidden, false);
+    assert.equal(scanner.reviewControlsState().title, 'Passbild');
+    assert.strictEqual(scanner.reviewControlsState().originalPhoto, passbild);
+    assert.strictEqual(scanner.reviewControlsState().previewBlob, passbild);
+    assert.equal(scanner.reviewControlsState().processingHidden, true);
+    assert.equal(scanner.reviewControlsState().confirmDisabled, true);
+    assert.equal(nativePhotoCalls.length, 1);
   } finally {
     for (const [name, descriptor] of originalGlobals) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);

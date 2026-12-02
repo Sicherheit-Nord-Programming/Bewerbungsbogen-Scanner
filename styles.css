@@ -484,6 +484,14 @@ button {
   display: none;
 }
 
+.document-finish:not([hidden]) + .wizard-navigation .wizard-next-actions {
+  display: none;
+}
+
+.document-finish:not([hidden]) + .wizard-navigation #wizard-back {
+  margin-top: 0;
+}
+
 .dashboard-status {
   min-height: 1.25em;
   margin: 10px 0 0;
@@ -1051,6 +1059,16 @@ button {
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+.preview-frame.is-original-photo {
+  aspect-ratio: auto;
+}
+
+.preview-frame.is-original-photo #preview {
+  height: auto;
+  max-height: 65vh;
+  max-height: 65dvh;
 }
 
 .preview-frame.is-tax-id #preview {
