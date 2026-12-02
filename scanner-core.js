@@ -43,6 +43,163 @@ const STATION_PATTERN = /^[a-f0-9]{64}$/;
 const APPS_SCRIPT_ENDPOINT_PATTERN = /^\/macros\/s\/[A-Za-z0-9_-]+\/exec$/;
 export const PRODUCTION_ID_CAPTURE_RELAY_ENDPOINT =
   'https://script.google.com/macros/s/AKfycbyDgqHC15aidB_SzxGwgU_vei18jCbSN-YGfHpq6GVify7dFzKHC6nfR2wdsZaprbvvig/exec';
+export const IDENTITY_ONLY_DOCUMENT_SET_VERSION = 5;
+// Set 6 = hiring set 4 plus the optional 'police-certificate' slot
+// (Führungszeugnis). It builds on set 4, never on the identity-only set 5, and
+// only updated laptops request it; sets 2–5 stay unchanged.
+export const POLICE_CERTIFICATE_DOCUMENT_SET_VERSION = 6;
+// Set 7 replaces the separate identity-card/passport steps in the hiring
+// scanner with one repeatable "Ausweis" step and adds the remaining hiring
+// documents. Set 8 adds the pass photo and resume without changing already-open
+// set-7 sessions. Set 9 makes the registration certificate repeatable. Set 10
+// adds compatible health/bank document slots and repeatable qualification
+// certificates. The current UI scans health and bank details directly without
+// a source chooser. Set 5 stays the narrow application identity flow.
+export const PREVIOUS_HIRING_DOCUMENT_SET_VERSION = 7;
+export const PASS_PHOTO_HIRING_DOCUMENT_SET_VERSION = 8;
+export const REPEATABLE_REGISTRATION_HIRING_DOCUMENT_SET_VERSION = 9;
+export const HIRING_DOCUMENT_SET_VERSION = 10;
+export const IDENTITY_DOCUMENT_SLOT_PREFIX = 'identity-document-';
+const IDENTITY_DOCUMENT_SLOT_PATTERN = /^identity-document-([0-9]{6})$/u;
+export const REGISTRATION_CERTIFICATE_SLOT_PREFIX = 'registration-certificate-';
+const REGISTRATION_CERTIFICATE_SLOT_PATTERN =
+  /^registration-certificate-([0-9]{6})$/u;
+export const QUALIFICATION_CERTIFICATE_SLOT_PREFIX =
+  'qualification-certificate-';
+const QUALIFICATION_CERTIFICATE_SLOT_PATTERN =
+  /^qualification-certificate-([0-9]{6})$/u;
+// Set-10 alternatives: one full-page document (photo or complete PDF) in its
+// own unpaired slot instead of the card.
+export const HEALTH_INSURANCE_DOCUMENT_SLOT = 'health-insurance-document';
+export const BANK_PROOF_SLOT = 'bank-proof';
+// Set 5 (Ausweis vor dem Bewerbungsbogen-Mailversand) uses the phone's own
+// camera app or a picked file. The result is contain-fitted onto an exact
+// ID-1/ID-3 canvas, so the long edge carries the card detail even when the
+// photo shows some background around the document. 1800 px remains well above
+// the relay minimum while substantially reducing work on older phones.
+export const IDENTITY_CAPTURE_OUTPUT_WIDTH = 1_800;
+export const IDENTITY_CAPTURE_MAX_FILE_BYTES = 30 * 1024 * 1024;
+// Current 48/50 MP camera modes must still be accepted (the output is only
+// 1800 px wide); larger sources are refused before they exhaust memory.
+export const IDENTITY_CAPTURE_MAX_IMAGE_PIXELS = 64_000_000;
+// Neutral padding around a contain-fitted photo. Pure white counts as clipped
+// highlight in the desktop quality check (luma >= 250) and was reported there
+// as "Spiegelung"; this light grey (luma about 222) is not.
+export const IDENTITY_CAPTURE_BACKGROUND = '#dcdfe2';
+// Whole-card check for ID-1 card captures (ID card, health card, bank card,
+// driving licence and the repeatable Ausweis pages). The uploaded crop is the
+// on-screen guide plus a small ring, so a card aligned with the corner marks
+// stays complete; the analysed region reaches further out so that a real card
+// edge just outside the uploaded crop is seen and rejects the photo.
+export const CARD_CAPTURE_OUTPUT_MARGIN = 0.06;
+export const CARD_COMPLETENESS_ANALYSIS_MARGIN = 0.2;
+export const CARD_INCOMPLETE_MESSAGE =
+  'Die Karte ist nicht vollständig zu sehen. Bitte die ganze Karte mit allen vier Ecken und etwas Abstand zum Rand in den Rahmen bringen – am besten flach auf einem ruhigen, kontrastreichen Untergrund.';
+// Reisepass-Datenseiten und Zusatzdokumente liegen ebenfalls auf
+// Ausweisseiten, sind aber keine Karte. Der Weg über „Datei hochladen“
+// bleibt deshalb ausdrücklich offen.
+export const IDENTITY_UPLOAD_ALTERNATIVE_HINT =
+  'Bei einem Reisepass oder einem anderen Dokument können Sie stattdessen „Datei hochladen“ wählen.';
+export const CARD_TOO_SMALL_MESSAGE =
+  'Die Karte ist zu weit entfernt. Bitte näher heran, bis die Karte den Rahmen fast ausfüllt.';
+export const CARD_INCOMPLETE_LIVE_HINT =
+  'Karte nicht ganz im Rahmen – alle vier Ecken müssen zu sehen sein.';
+const CARD_ANALYSIS_LONG_EDGE = 480;
+const CARD_BORDER_GAP = 0.012;
+const CARD_SUBSEGMENTS = 10;
+const CARD_MIN_SUPPORTING_SUBSEGMENTS = 6;
+const CARD_EDGE_MIN_STEP = 12;
+const CARD_EDGE_MIN_COVERAGE = 0.6;
+const CARD_EDGE_MIN_POLARITY = 0.85;
+const CARD_EDGE_MIN_MEAN_STEP = 8;
+const CARD_LINE_RESIDUAL = 0.02;
+const CARD_INWARD_SEARCH = 0.35;
+const CARD_ASPECT_TOLERANCE = 0.15;
+// On a polarity tie the inner quadrilateral may miss the ID-1 aspect by at
+// most this much. A colour band flush with one card edge that merges with a
+// holder shortens it by far more; phone tilt in the guide (up to about 30°)
+// stays below it.
+const CARD_TIE_MAX_ASPECT_ERROR = 0.12;
+const CARD_MIN_GUIDE_SHARE = 0.6;
+// Background-edge handling of the whole-card check (in analysis pixels).
+const CARD_MAX_INNER_BORDERS = 6;
+const CARD_MAX_BACKGROUND_CHECKS = 32;
+const CARD_STRIP_SAMPLES = 16;
+const CARD_STRIP_CLEARANCE = 3;
+// Bands beside a border: 2-4 px, clear of the border blur and of the text
+// printed a few millimetres inside the card.
+const CARD_BAND_NEAR = 2;
+const CARD_BAND_FAR = 4;
+const CARD_CORNER_START = 4;
+const CARD_CORNER_MIN_REACH = 6;
+const CARD_CORNER_CONTINUATION_SHARE = 0.35;
+const CARD_UNIFORM_STRIP_DEVIATION = 12;
+const CARD_UNIFORM_STRIP_SPREAD = 20;
+const CARD_RESCUE_MIN_SUPPORT = 8;
+const CARD_RESCUE_MAX_RESIDUAL = 2;
+const WHOLE_CARD_SLOTS = new Set([
+  'front',
+  'back',
+  'id-front',
+  'id-back',
+  'health-front',
+  'health-back',
+  'bank-card',
+  'driving-license-front',
+  'driving-license-back',
+]);
+
+/**
+ * Which side the next scanned or uploaded page fills in the simplified
+ * set-5 flow, or null when nothing is missing anymore.
+ */
+export function nextIdentityCaptureSide({
+  hasFront = false,
+  hasBack = false,
+  singleSided = false,
+} = {}) {
+  if (!hasFront) return 'front';
+  if (!singleSided && !hasBack) return 'back';
+  return null;
+}
+
+/**
+ * Desktop releases up to 1.0.371 encrypt documentSetVersion 4 into the QR
+ * bootstrap of an identity-only (set 5) session, while the relay correctly
+ * reports set 5 for the session the laptop actually created. Set 5 is strictly
+ * narrower than set 4 (exactly one identity document, no other slots), so the
+ * phone follows the relay only from 4 up to 5 – never in any other direction.
+ */
+export function reconcileDiscoveredDocumentSetVersion(
+  bootstrapVersion,
+  relayVersion,
+) {
+  return bootstrapVersion === 4 &&
+    relayVersion === IDENTITY_ONLY_DOCUMENT_SET_VERSION
+    ? IDENTITY_ONLY_DOCUMENT_SET_VERSION
+    : bootstrapVersion;
+}
+
+/** Relay slots that the simplified set-5 flow uploads, in upload order. */
+export function identityCaptureUploadSlots({ singleSided = false } = {}) {
+  return singleSided ? ['passport-data'] : ['id-front', 'id-back'];
+}
+
+/**
+ * Derives the local set-5 state from slots that the relay already finalized
+ * (e.g. after the page was reloaded during an upload).
+ */
+export function identityCaptureStateFromSlots(slots = []) {
+  const received = new Set(slots);
+  if (received.has('passport-data')) {
+    return { singleSided: true, frontDone: true, backDone: true };
+  }
+  return {
+    singleSided: false,
+    frontDone: received.has('id-front'),
+    backDone: received.has('id-back'),
+  };
+}
 
 export const SCANNER_DOCUMENTS = Object.freeze([
   Object.freeze({
@@ -70,19 +227,409 @@ export const SCANNER_DOCUMENTS = Object.freeze([
     slots: Object.freeze(['tax-id']),
     documentSetVersion: 3,
   }),
+  Object.freeze({
+    id: 'police-certificate',
+    title: 'Führungszeugnis',
+    description: 'Dokument oder Foto',
+    slots: Object.freeze(['police-certificate']),
+    documentSetVersion: POLICE_CERTIFICATE_DOCUMENT_SET_VERSION,
+  }),
+  Object.freeze({
+    id: 'resume',
+    title: 'Lebenslauf',
+    description: 'PDF oder Foto · kann nachgereicht werden',
+    slots: Object.freeze(['resume']),
+    documentSetVersion: 4,
+  }),
 ]);
 
+export const PREVIOUS_HIRING_SCANNER_DOCUMENTS = Object.freeze([
+  Object.freeze({
+    id: 'identity-document',
+    title: 'Ausweis',
+    description: 'Vorder- und Rückseite · mehrere Dokumente möglich',
+    slots: Object.freeze([]),
+    repeatable: true,
+  }),
+  Object.freeze({
+    id: 'health-card',
+    title: 'Krankenkassenkarte',
+    description: 'Vorder- und Rückseite',
+    slots: Object.freeze(['health-front', 'health-back']),
+  }),
+  Object.freeze({
+    id: 'bank-card',
+    title: 'Bankkarte',
+    description: 'Vorderseite',
+    slots: Object.freeze(['bank-card']),
+  }),
+  Object.freeze({
+    id: 'registration-certificate',
+    title: 'Meldebescheinigung',
+    description: 'PDF oder Foto',
+    slots: Object.freeze(['registration-certificate']),
+  }),
+  Object.freeze({
+    id: 'social-security-number',
+    title: 'Sozialversicherungsnummer',
+    description: 'Eingeben, Dokument oder Foto',
+    slots: Object.freeze(['social-security-number']),
+  }),
+  Object.freeze({
+    id: 'tax-number',
+    title: 'Steuernummer',
+    description: 'Eingeben, Dokument oder Foto',
+    slots: Object.freeze(['tax-number']),
+  }),
+  Object.freeze({
+    id: 'driving-license',
+    title: 'Führerschein',
+    description: 'Vorder- und Rückseite',
+    slots: Object.freeze(['driving-license-front', 'driving-license-back']),
+  }),
+  Object.freeze({
+    id: 'police-certificate',
+    title: 'Führungszeugnis',
+    description: 'Dokument oder Foto',
+    slots: Object.freeze(['police-certificate']),
+  }),
+]);
+
+export const PASS_PHOTO_HIRING_SCANNER_DOCUMENTS = Object.freeze([
+  PREVIOUS_HIRING_SCANNER_DOCUMENTS[0],
+  Object.freeze({
+    id: 'passport-photo',
+    title: 'Passbild',
+    description: 'Foto aufnehmen oder hochladen',
+    slots: Object.freeze(['passport-photo']),
+  }),
+  ...PREVIOUS_HIRING_SCANNER_DOCUMENTS.slice(1),
+  Object.freeze({
+    id: 'resume',
+    title: 'Lebenslauf',
+    description: 'PDF oder Foto',
+    slots: Object.freeze(['resume']),
+  }),
+]);
+
+export const REPEATABLE_REGISTRATION_HIRING_SCANNER_DOCUMENTS = Object.freeze(
+  PASS_PHOTO_HIRING_SCANNER_DOCUMENTS.map((documentDefinition) =>
+    documentDefinition.id === 'registration-certificate'
+      ? Object.freeze({
+          ...documentDefinition,
+          description: 'Mehrere möglich',
+          slots: Object.freeze([]),
+          repeatable: true,
+        })
+      : documentDefinition,
+  ),
+);
+
+const QUALIFICATION_SCANNER_DOCUMENT = Object.freeze({
+  id: 'qualification',
+  title: 'Qualifikationsnachweis',
+  description: 'Sachkunde, GSSK, FKSS',
+  slots: Object.freeze([]),
+  repeatable: true,
+});
+
+// Set 10 renames the health and bank steps and keeps the former full-page
+// alternative slots for sessions that already used them. The current mobile
+// UI scans directly into the unchanged card slots without a chooser. The
+// qualification certificates follow the Führungszeugnis.
+export const HIRING_SCANNER_DOCUMENTS = Object.freeze(
+  REPEATABLE_REGISTRATION_HIRING_SCANNER_DOCUMENTS.flatMap(
+    (documentDefinition) => {
+      if (documentDefinition.id === 'health-card') {
+        return [
+          Object.freeze({
+            ...documentDefinition,
+            title: 'Krankenversicherung',
+            description: 'Vorder- und Rückseite',
+            alternativeSlots: Object.freeze([HEALTH_INSURANCE_DOCUMENT_SLOT]),
+          }),
+        ];
+      }
+      if (documentDefinition.id === 'bank-card') {
+        return [
+          Object.freeze({
+            ...documentDefinition,
+            title: 'Bankverbindung',
+            description: 'Name und IBAN',
+            alternativeSlots: Object.freeze([BANK_PROOF_SLOT]),
+          }),
+        ];
+      }
+      if (documentDefinition.id === 'police-certificate') {
+        return [documentDefinition, QUALIFICATION_SCANNER_DOCUMENT];
+      }
+      return [documentDefinition];
+    },
+  ),
+);
+
+function alternativeSlotsComplete(documentDefinition, completed) {
+  const alternatives = documentDefinition?.alternativeSlots || [];
+  return (
+    alternatives.length > 0 && alternatives.every((slot) => completed.has(slot))
+  );
+}
+
+export function identityDocumentSlotNumber(slot) {
+  if (typeof slot !== 'string') return null;
+  const match = IDENTITY_DOCUMENT_SLOT_PATTERN.exec(slot);
+  if (!match) return null;
+  const number = Number(match[1]);
+  return Number.isSafeInteger(number) && number >= 1 ? number : null;
+}
+
+export function isIdentityDocumentSlot(slot) {
+  return identityDocumentSlotNumber(slot) !== null;
+}
+
+/**
+ * Identity page contract shared with the desktop (sets 7-10): every identity
+ * document starts at an odd number. Its front or data page is 2k-1 and its
+ * back, if any, 2k. A single-sided document (passport data page) occupies only
+ * 2k-1; the next document then starts at 2k+1. Returns the document number k
+ * (1 = the first Ausweis) and whether the page is a back side.
+ */
+export function identityDocumentPage(slot) {
+  const number = identityDocumentSlotNumber(slot);
+  if (number === null) return null;
+  return { document: Math.ceil(number / 2), back: number % 2 === 0 };
+}
+
+/**
+ * True when the last identity document so far has only its front or data
+ * page (odd number): the next page is its back unless the applicant starts a
+ * further document.
+ */
+export function identityDocumentAwaitsBack(completedSlots) {
+  const numbers = Array.from(completedSlots || [])
+    .map(identityDocumentSlotNumber)
+    .filter((number) => number !== null);
+  return numbers.length > 0 && Math.max(...numbers) % 2 === 1;
+}
+
+function nextIdentityDocumentNumber(usedNumbers, newDocument) {
+  if (usedNumbers.length === 0) return 1;
+  const last = Math.max(...usedNumbers);
+  if (last % 2 === 0) return last + 1;
+  return newDocument ? last + 2 : last + 1;
+}
+
+/**
+ * Card slots captured through the live ID-1 guide. Their photo is refused
+ * until the whole card with all four corners lies inside the uploaded crop.
+ * Full-page documents and the passport data page are not cards.
+ */
+export function isWholeCardSlot(slot) {
+  return WHOLE_CARD_SLOTS.has(slot) || isIdentityDocumentSlot(slot);
+}
+
+export function registrationCertificateSlotNumber(slot) {
+  if (typeof slot !== 'string') return null;
+  const match = REGISTRATION_CERTIFICATE_SLOT_PATTERN.exec(slot);
+  if (!match) return null;
+  const number = Number(match[1]);
+  return Number.isSafeInteger(number) && number >= 1 ? number : null;
+}
+
+export function isRegistrationCertificateSlot(slot) {
+  return registrationCertificateSlotNumber(slot) !== null;
+}
+
+export function qualificationCertificateSlotNumber(slot) {
+  if (typeof slot !== 'string') return null;
+  const match = QUALIFICATION_CERTIFICATE_SLOT_PATTERN.exec(slot);
+  if (!match) return null;
+  const number = Number(match[1]);
+  return Number.isSafeInteger(number) && number >= 1 ? number : null;
+}
+
+export function isQualificationCertificateSlot(slot) {
+  return qualificationCertificateSlotNumber(slot) !== null;
+}
+
+export function createIdentityDocumentSlot(number) {
+  if (!Number.isSafeInteger(number) || number < 1 || number > 999_999) {
+    throw new TypeError('Die Nummer des Ausweisdokuments ist ungültig.');
+  }
+  return `${IDENTITY_DOCUMENT_SLOT_PREFIX}${String(number).padStart(6, '0')}`;
+}
+
+export function createRegistrationCertificateSlot(number) {
+  if (!Number.isSafeInteger(number) || number < 1 || number > 999_999) {
+    throw new TypeError('Die Nummer der Meldebescheinigung ist ungültig.');
+  }
+  return `${REGISTRATION_CERTIFICATE_SLOT_PREFIX}${String(number).padStart(6, '0')}`;
+}
+
+export function createQualificationCertificateSlot(number) {
+  if (!Number.isSafeInteger(number) || number < 1 || number > 999_999) {
+    throw new TypeError(
+      'Die Nummer des Qualifikationsnachweises ist ungültig.',
+    );
+  }
+  return `${QUALIFICATION_CERTIFICATE_SLOT_PREFIX}${String(number).padStart(6, '0')}`;
+}
+
+function repeatableDocumentSlotNumber(documentDefinition, slot) {
+  if (documentDefinition?.id === 'identity-document') {
+    return identityDocumentSlotNumber(slot);
+  }
+  if (documentDefinition?.id === 'registration-certificate') {
+    return registrationCertificateSlotNumber(slot);
+  }
+  if (documentDefinition?.id === 'qualification') {
+    return qualificationCertificateSlotNumber(slot);
+  }
+  return null;
+}
+
+function createRepeatableDocumentSlot(documentDefinition, number) {
+  if (documentDefinition?.id === 'identity-document') {
+    return createIdentityDocumentSlot(number);
+  }
+  if (documentDefinition?.id === 'registration-certificate') {
+    return createRegistrationCertificateSlot(number);
+  }
+  if (documentDefinition?.id === 'qualification') {
+    return createQualificationCertificateSlot(number);
+  }
+  return null;
+}
+
+/**
+ * Whether `slot` belongs to `documentDefinition`: a card slot, a set-10
+ * alternative slot or a numbered slot of a repeatable document.
+ */
+export function documentAcceptsSlot(documentDefinition, slot) {
+  if (!documentDefinition || typeof slot !== 'string') return false;
+  if (documentDefinition.repeatable) {
+    return repeatableDocumentSlotNumber(documentDefinition, slot) !== null;
+  }
+  return (
+    documentDefinition.slots.includes(slot) ||
+    Boolean(documentDefinition.alternativeSlots?.includes(slot))
+  );
+}
+
+export function documentSlotsForDefinition(
+  documentDefinition,
+  completedSlots = [],
+) {
+  if (!documentDefinition?.repeatable) {
+    const completed = new Set(completedSlots);
+    if (alternativeSlotsComplete(documentDefinition, completed)) {
+      // The document proves the entry; card sides appear only as a pair.
+      const cardSlots = Array.from(documentDefinition.slots);
+      return [
+        ...(cardSlots.every((slot) => completed.has(slot)) ? cardSlots : []),
+        ...documentDefinition.alternativeSlots,
+      ];
+    }
+    return Array.from(documentDefinition?.slots || []);
+  }
+  return Array.from(completedSlots)
+    .filter(
+      (slot) => repeatableDocumentSlotNumber(documentDefinition, slot) !== null,
+    )
+    .sort(
+      (left, right) =>
+        repeatableDocumentSlotNumber(documentDefinition, left) -
+        repeatableDocumentSlotNumber(documentDefinition, right),
+    );
+}
+
+/**
+ * Hiring sets are additive: an entry's documentSetVersion names the first set
+ * that offers it (2, 3, 4, then 6 for the Führungszeugnis). The identity-only
+ * set 5 is not part of that chain and is listed explicitly.
+ */
 export function scannerDocumentsForVersion(documentSetVersion = 2) {
+  if (documentSetVersion === HIRING_DOCUMENT_SET_VERSION) {
+    return HIRING_SCANNER_DOCUMENTS;
+  }
+  if (
+    documentSetVersion === REPEATABLE_REGISTRATION_HIRING_DOCUMENT_SET_VERSION
+  ) {
+    return REPEATABLE_REGISTRATION_HIRING_SCANNER_DOCUMENTS;
+  }
+  if (documentSetVersion === PASS_PHOTO_HIRING_DOCUMENT_SET_VERSION) {
+    return PASS_PHOTO_HIRING_SCANNER_DOCUMENTS;
+  }
+  if (documentSetVersion === PREVIOUS_HIRING_DOCUMENT_SET_VERSION) {
+    return PREVIOUS_HIRING_SCANNER_DOCUMENTS;
+  }
+  if (documentSetVersion === IDENTITY_ONLY_DOCUMENT_SET_VERSION) {
+    return SCANNER_DOCUMENTS.filter(
+      ({ id }) => id === 'identity-card' || id === 'passport',
+    );
+  }
   return SCANNER_DOCUMENTS.filter(
     (documentDefinition) =>
       (documentDefinition.documentSetVersion || 2) <= documentSetVersion,
   );
 }
 
+/**
+ * Set 5 represents one identity document, not a bundle. As soon as one kind
+ * has been started, the alternative is removed from the mobile workflow.
+ */
+export function scannerDocumentsForSession(
+  documentSetVersion,
+  completedSlots = [],
+) {
+  const documents = scannerDocumentsForVersion(documentSetVersion);
+  if (documentSetVersion !== IDENTITY_ONLY_DOCUMENT_SET_VERSION) {
+    return documents;
+  }
+  const completed = new Set(completedSlots);
+  if (completed.has('id-front') || completed.has('id-back')) {
+    return documents.filter(({ id }) => id === 'identity-card');
+  }
+  if (completed.has('passport-data')) {
+    return documents.filter(({ id }) => id === 'passport');
+  }
+  return documents;
+}
+
 export function normalizeTaxId(value) {
   const raw = String(value ?? '');
   if (/[^0-9\s\u00a0\u2009\u202f-]/u.test(raw)) return null;
   return raw.replace(/[\s\u00a0\u2009\u202f-]/gu, '');
+}
+
+export function normalizeSocialSecurityNumber(value) {
+  const raw = String(value ?? '')
+    .trim()
+    .toUpperCase();
+  if (/[^0-9A-Z\s\u00a0\u2009\u202f-]/u.test(raw)) return null;
+  return raw.replace(/[\s\u00a0\u2009\u202f-]/gu, '');
+}
+
+export function isPlausibleSocialSecurityNumber(value) {
+  const normalized = normalizeSocialSecurityNumber(value);
+  return Boolean(normalized && /^[0-9]{8}[A-Z][0-9]{3}$/u.test(normalized));
+}
+
+export function normalizeTaxNumber(value) {
+  const raw = String(value ?? '').trim();
+  if (/[^0-9\s\u00a0\u2009\u202f/-]/u.test(raw)) return null;
+  const normalized = raw
+    .replace(/[\s\u00a0\u2009\u202f]/gu, '')
+    .replace(/-+/gu, '/');
+  if (!normalized || /^\/|\/$|\/\//u.test(normalized)) return null;
+  return normalized;
+}
+
+export function isPlausibleTaxNumber(value) {
+  const normalized = normalizeTaxNumber(value);
+  if (!normalized) return false;
+  const digits = normalized.replace(/\//gu, '');
+  return /^[0-9]+$/u.test(digits) && [10, 11, 13].includes(digits.length);
 }
 
 export function isPlausibleTaxId(value) {
@@ -130,7 +677,15 @@ export function isPlausibleTaxId(value) {
 }
 
 export function documentScanStatus(documentDefinition, completedSlots) {
+  if (documentDefinition.repeatable) {
+    return documentSlotsForDefinition(documentDefinition, completedSlots)
+      .length > 0
+      ? 'complete'
+      : 'open';
+  }
   const completed = new Set(completedSlots);
+  if (alternativeSlotsComplete(documentDefinition, completed))
+    return 'complete';
   const completedCount = documentDefinition.slots.filter((slot) =>
     completed.has(slot),
   ).length;
@@ -139,16 +694,281 @@ export function documentScanStatus(documentDefinition, completedSlots) {
   return 'in-progress';
 }
 
-export function nextDocumentSlot(documentDefinition, completedSlots) {
+/**
+ * Next slot to capture for a document, or null when it is complete. With
+ * `alternative`, a set-10 entry with alternativeSlots is completed by its
+ * document instead of the card; entries without alternatives ignore it.
+ * With `newDocument`, the Ausweis step starts a further identity document
+ * after a single-sided one instead of adding its back (identityDocumentPage).
+ */
+export function nextDocumentSlot(
+  documentDefinition,
+  completedSlots,
+  { alternative = false, newDocument = false } = {},
+) {
+  if (documentDefinition.repeatable) {
+    const usedNumbers = documentSlotsForDefinition(
+      documentDefinition,
+      completedSlots,
+    ).map((slot) => repeatableDocumentSlotNumber(documentDefinition, slot));
+    return createRepeatableDocumentSlot(
+      documentDefinition,
+      documentDefinition.id === 'identity-document'
+        ? nextIdentityDocumentNumber(usedNumbers, newDocument)
+        : usedNumbers.length === 0
+          ? 1
+          : Math.max(...usedNumbers) + 1,
+    );
+  }
   const completed = new Set(completedSlots);
-  return documentDefinition.slots.find((slot) => !completed.has(slot)) || null;
+  if (alternativeSlotsComplete(documentDefinition, completed)) return null;
+  const slots =
+    alternative && documentDefinition.alternativeSlots?.length
+      ? documentDefinition.alternativeSlots
+      : documentDefinition.slots;
+  return slots.find((slot) => !completed.has(slot)) || null;
 }
 
-export function canCompleteDocumentSession(completedSlots) {
-  const statuses = SCANNER_DOCUMENTS.map((documentDefinition) =>
-    documentScanStatus(documentDefinition, completedSlots),
+// Set 10 offers no card/document chooser for the health insurance and the
+// bank details: the scanner tells them apart by shape, in either
+// orientation. ID-1 is 1.586; the measured outline is not perspective
+// corrected, so a card held at an angle reads up to about 1.8. A4/A5 and
+// passport pages (1.41–1.42) stay below the band, receipts and phone
+// screenshots (2 and more) above it. In doubt the capture is a document,
+// because a card on a document page stays readable while a page squeezed
+// onto a card would not.
+const CARD_SHAPE_MIN_LONG_TO_SHORT = 1.48;
+const CARD_SHAPE_MAX_LONG_TO_SHORT = 1.9;
+// Clearly not a card: a passport data page (ID-3, 1.42), a sheet or a
+// receipt. Only such a page starts a further Ausweis document on its own.
+const SINGLE_SIDED_MAX_LONG_TO_SHORT = 1.45;
+const SINGLE_SIDED_MIN_LONG_TO_SHORT = 1.95;
+
+function longToShort(width, height) {
+  if (!(width > 0) || !(height > 0)) return null;
+  return Math.max(width, height) / Math.min(width, height);
+}
+
+export function isCardShapedCapture(width, height) {
+  const ratio = longToShort(width, height);
+  return (
+    ratio !== null &&
+    ratio >= CARD_SHAPE_MIN_LONG_TO_SHORT &&
+    ratio <= CARD_SHAPE_MAX_LONG_TO_SHORT
   );
-  return statuses.includes('complete') && !statuses.includes('in-progress');
+}
+
+/**
+ * Ausweis step without the former "Rückseite | Weiteres Dokument" choice: a
+ * page that is clearly no card (passport data page, sheet) has no back, so
+ * the next page starts a further document. Unclear shapes keep the usual
+ * front-then-back order.
+ */
+export function isSingleSidedIdentityCapture(width, height) {
+  const ratio = longToShort(width, height);
+  return (
+    ratio !== null &&
+    (ratio <= SINGLE_SIDED_MAX_LONG_TO_SHORT ||
+      ratio >= SINGLE_SIDED_MIN_LONG_TO_SHORT)
+  );
+}
+
+/**
+ * The slot a camera scan is stored in. Only entries with alternative slots
+ * (set 10 health insurance and bank details) are decided here: a card-shaped
+ * scan fills the next card slot, anything else the full-page document slot.
+ * Once a card side is stored, the next scan always completes that card, so a
+ * back held at an angle can never replace the confirmed front. All other
+ * entries keep the camera slot.
+ */
+export function automaticCaptureSlot(
+  documentDefinition,
+  completedSlots,
+  slot,
+  { width, height } = {},
+) {
+  if (
+    !documentDefinition?.alternativeSlots?.length ||
+    !documentAcceptsSlot(documentDefinition, slot)
+  ) {
+    return slot;
+  }
+  const cardStarted =
+    documentScanStatus(documentDefinition, completedSlots) === 'in-progress';
+  const target =
+    cardStarted || isCardShapedCapture(width, height)
+      ? nextDocumentSlot(documentDefinition, completedSlots)
+      : nextDocumentSlot(documentDefinition, completedSlots, {
+          alternative: true,
+        });
+  return target || slot;
+}
+
+/**
+ * The slot a picked file is stored in. A file (PDF, photo, screenshot) is a
+ * document unless it completes a card whose front was already scanned.
+ */
+export function fileUploadSlot(
+  documentDefinition,
+  completedSlots,
+  slotOptions = {},
+) {
+  if (!documentDefinition) return null;
+  if (
+    !documentDefinition.alternativeSlots?.length ||
+    documentScanStatus(documentDefinition, completedSlots) === 'in-progress'
+  ) {
+    return nextDocumentSlot(documentDefinition, completedSlots, slotOptions);
+  }
+  return nextDocumentSlot(documentDefinition, completedSlots, {
+    alternative: true,
+  });
+}
+
+// Page shapes the laptop accepts per slot (inspectRelayJpeg in
+// electron/phone-id-capture-relay.ts): ID-1 ±4 %, ID-3 and A4 portrait ±6 %,
+// the online banking proof between 0.38 and 1.05, at least 1200 × 700 px.
+// A camera scan keeps the measured shape of the paper (a receipt, a letter, a
+// card) and is therefore placed unscaled on a page of exactly this shape,
+// like a picked file. Older laptops in the field need no update for this.
+const RELAY_ID1_ASPECT_RATIO = 85.6 / 53.98;
+const RELAY_ID3_ASPECT_RATIO = 125 / 88;
+const RELAY_A4_PORTRAIT_ASPECT_RATIO = 210 / 297;
+const RELAY_PASSPORT_PHOTO_ASPECT_RATIO = 35 / 45;
+const RELAY_BANK_PROOF_ASPECT_RANGE = Object.freeze([0.4, 1]);
+const RELAY_PAGE_MIN_WIDTH = 1_200;
+const RELAY_PAGE_MIN_HEIGHT = 700;
+// White on full pages (the laptop runs no photo check there, as for picked
+// files); the neutral grey on card pages keeps the laptop's card check from
+// reporting the padding as "Spiegelung".
+export const DOCUMENT_PAGE_BACKGROUND = '#ffffff';
+
+function relayFullPageSlot(slot) {
+  return (
+    slot === 'tax-id' ||
+    slot === 'resume' ||
+    slot === 'police-certificate' ||
+    slot === 'registration-certificate' ||
+    isRegistrationCertificateSlot(slot) ||
+    isQualificationCertificateSlot(slot) ||
+    slot === 'social-security-number' ||
+    slot === 'tax-number' ||
+    slot === HEALTH_INSURANCE_DOCUMENT_SLOT
+  );
+}
+
+export function relayPageAspectRange(slot) {
+  if (slot === BANK_PROOF_SLOT) return RELAY_BANK_PROOF_ASPECT_RANGE;
+  const aspectRatio =
+    slot === 'passport-photo'
+      ? RELAY_PASSPORT_PHOTO_ASPECT_RATIO
+      : relayFullPageSlot(slot)
+        ? RELAY_A4_PORTRAIT_ASPECT_RATIO
+        : slot === 'passport-data'
+          ? RELAY_ID3_ASPECT_RATIO
+          : RELAY_ID1_ASPECT_RATIO;
+  return [aspectRatio, aspectRatio];
+}
+
+export function relayPageBackground(slot) {
+  return slot === BANK_PROOF_SLOT || relayFullPageSlot(slot)
+    ? DOCUMENT_PAGE_BACKGROUND
+    : IDENTITY_CAPTURE_BACKGROUND;
+}
+
+/**
+ * Page size for a scan of `width` × `height` in `slot`, and where the scan
+ * sits on it (centred, never cropped, never distorted, never scaled down).
+ */
+export function relayPageLayout(slot, width, height) {
+  if (!(width > 0) || !(height > 0)) {
+    throw new TypeError('Die Größe der Aufnahme ist ungültig.');
+  }
+  const [minimumAspectRatio, maximumAspectRatio] = relayPageAspectRange(slot);
+  const pageAspectRatio = Math.min(
+    maximumAspectRatio,
+    Math.max(minimumAspectRatio, width / height),
+  );
+  let pageWidth;
+  let pageHeight;
+  if (width / height >= pageAspectRatio) {
+    pageWidth = width;
+    pageHeight = width / pageAspectRatio;
+  } else {
+    pageHeight = height;
+    pageWidth = height * pageAspectRatio;
+  }
+  const scale = Math.max(
+    1,
+    RELAY_PAGE_MIN_WIDTH / pageWidth,
+    RELAY_PAGE_MIN_HEIGHT / pageHeight,
+  );
+  // The width is rounded first and the height derived from it, so the
+  // stored page keeps the exact ratio within a fraction of a percent.
+  const outputWidth = Math.max(
+    RELAY_PAGE_MIN_WIDTH,
+    Math.round(pageWidth * scale),
+  );
+  const outputHeight = Math.max(
+    RELAY_PAGE_MIN_HEIGHT,
+    Math.round(outputWidth / pageAspectRatio),
+  );
+  const fit = Math.min(outputWidth / width, outputHeight / height);
+  const drawWidth = Math.min(outputWidth, Math.round(width * fit));
+  const drawHeight = Math.min(outputHeight, Math.round(height * fit));
+  return {
+    width: outputWidth,
+    height: outputHeight,
+    x: Math.floor((outputWidth - drawWidth) / 2),
+    y: Math.floor((outputHeight - drawHeight) / 2),
+    drawWidth,
+    drawHeight,
+  };
+}
+
+// Narrow paper such as a till receipt: the scan is resampled to a long edge
+// of at least 1200 px, so the short-edge minimum only rejected the shape, not
+// a lack of detail. Document scans keep a proportional floor instead.
+export function documentScanEdgeMinimums(
+  width,
+  height,
+  {
+    minimumLongEdge = CAPTURE_MIN_LONG_EDGE,
+    minimumShortEdge = CAPTURE_MIN_SHORT_EDGE,
+  } = {},
+) {
+  const longEdge = Math.max(width, height);
+  return {
+    minimumLongEdge: Math.min(minimumLongEdge, RELAY_PAGE_MIN_WIDTH),
+    minimumShortEdge: Math.min(
+      minimumShortEdge,
+      Math.max(120, Math.round(longEdge / 10)),
+    ),
+  };
+}
+
+export function canCompleteDocumentSession(
+  completedSlots,
+  documentSetVersion = 4,
+) {
+  if (documentSetVersion === IDENTITY_ONLY_DOCUMENT_SET_VERSION) {
+    const completed = new Set(completedSlots);
+    const identityCard =
+      completed.size === 2 &&
+      completed.has('id-front') &&
+      completed.has('id-back');
+    const passport = completed.size === 1 && completed.has('passport-data');
+    return identityCard || passport;
+  }
+  const statuses = scannerDocumentsForVersion(documentSetVersion).map(
+    (documentDefinition) =>
+      documentScanStatus(documentDefinition, completedSlots),
+  );
+  return (
+    !statuses.includes('in-progress') &&
+    (documentSetVersion === HIRING_DOCUMENT_SET_VERSION ||
+      statuses.includes('complete'))
+  );
 }
 
 export function selectedDocumentPlanComplete(documentIds, completedSlots) {
@@ -259,13 +1079,15 @@ function parseOneUseBootstrap(values) {
   const sessionId = values.s || '';
   const uploadCapability = values.u || '';
   const encodedKey = values.k || '';
+  const payloadTransport = values.t || '';
   const endpoint = parseRelayEndpoint(values.e || '');
   const keyBytes = decodeSecret(encodedKey);
 
   if (
     (version !== '1' && version !== '2') ||
     !SESSION_PATTERN.test(sessionId) ||
-    !CAPABILITY_PATTERN.test(uploadCapability)
+    !CAPABILITY_PATTERN.test(uploadCapability) ||
+    (payloadTransport && payloadTransport !== 'plain-v1')
   ) {
     keyBytes.fill(0);
     throw new Error('Der QR-Code ist unvollständig oder ungültig.');
@@ -277,6 +1099,7 @@ function parseOneUseBootstrap(values) {
     uploadCapability,
     keyBytes,
     endpoint,
+    ...(payloadTransport ? { payloadTransport } : {}),
   };
 }
 
@@ -284,7 +1107,7 @@ function parseOneUseBootstrap(values) {
  * Parses a one-use v1/v2, legacy static v3 or compact static v4 QR fragment
  * without ever placing its secrets in a query string. The relay endpoint is
  * deliberately fixed or restricted to the production Apps Script host so a
- * forged QR code cannot redirect encrypted ID material.
+ * forged QR code cannot redirect uploaded ID material.
  */
 export function parseScannerBootstrap(hash) {
   const serialized = String(hash || '').replace(/^#/, '');
@@ -305,6 +1128,7 @@ export function parseScannerBootstrap(hash) {
       u: fragment.get('u') || '',
       k: fragment.get('k') || '',
       e: fragment.get('e') || '',
+      t: fragment.get('t') || '',
     });
   }
 
@@ -344,6 +1168,11 @@ export function parseDiscoveredScannerBootstrap(
     ...expectedFields,
     'documentSetVersion',
   ].sort();
+  const expectedTransportFields = [...expectedFields, 't'].sort();
+  const expectedVersionedTransportFields = [
+    ...expectedVersionedFields,
+    't',
+  ].sort();
   const actualFields = Object.keys(value).sort();
   const fieldsMatch =
     (actualFields.length === expectedFields.length &&
@@ -351,10 +1180,28 @@ export function parseDiscoveredScannerBootstrap(
     (actualFields.length === expectedVersionedFields.length &&
       actualFields.every(
         (field, index) => field === expectedVersionedFields[index],
+      )) ||
+    (actualFields.length === expectedTransportFields.length &&
+      actualFields.every(
+        (field, index) => field === expectedTransportFields[index],
+      )) ||
+    (actualFields.length === expectedVersionedTransportFields.length &&
+      actualFields.every(
+        (field, index) => field === expectedVersionedTransportFields[index],
       ));
   if (
     !fieldsMatch ||
-    (value.documentSetVersion !== undefined && value.documentSetVersion !== 3)
+    (value.documentSetVersion !== undefined &&
+      ![
+        3,
+        4,
+        IDENTITY_ONLY_DOCUMENT_SET_VERSION,
+        POLICE_CERTIFICATE_DOCUMENT_SET_VERSION,
+        PREVIOUS_HIRING_DOCUMENT_SET_VERSION,
+        PASS_PHOTO_HIRING_DOCUMENT_SET_VERSION,
+        REPEATABLE_REGISTRATION_HIRING_DOCUMENT_SET_VERSION,
+        HIRING_DOCUMENT_SET_VERSION,
+      ].includes(value.documentSetVersion))
   ) {
     throw new Error('Die sichere Sitzung ist unvollständig oder ungültig.');
   }
@@ -364,6 +1211,7 @@ export function parseDiscoveredScannerBootstrap(
     u: value.u,
     k: value.k,
     e: value.e,
+    t: value.t,
   });
   if (
     parsed.version !== '2' ||
@@ -375,7 +1223,7 @@ export function parseDiscoveredScannerBootstrap(
   }
   return {
     ...parsed,
-    documentSetVersion: value.documentSetVersion === 3 ? 3 : 2,
+    documentSetVersion: value.documentSetVersion ?? 2,
   };
 }
 
@@ -1633,6 +2481,908 @@ export function updateHoldState(previous, observation, now, frameSize) {
   };
 }
 
+// The outward search reaches the border of the analysed region (guide plus
+// CARD_COMPLETENESS_ANALYSIS_MARGIN), i.e. well beyond the uploaded crop.
+function cardSideDefinitions(guide, gray) {
+  return {
+    left: {
+      start: { x: guide.x, y: guide.y },
+      end: { x: guide.x, y: guide.y + guide.height },
+      outward: { x: -1, y: 0 },
+      outwardLimit: guide.x,
+      inwardLimit: guide.width * CARD_INWARD_SEARCH,
+      span: guide.width,
+    },
+    right: {
+      start: { x: guide.x + guide.width, y: guide.y },
+      end: { x: guide.x + guide.width, y: guide.y + guide.height },
+      outward: { x: 1, y: 0 },
+      outwardLimit: gray.width - 1 - (guide.x + guide.width),
+      inwardLimit: guide.width * CARD_INWARD_SEARCH,
+      span: guide.width,
+    },
+    top: {
+      start: { x: guide.x, y: guide.y },
+      end: { x: guide.x + guide.width, y: guide.y },
+      outward: { x: 0, y: -1 },
+      outwardLimit: guide.y,
+      inwardLimit: guide.height * CARD_INWARD_SEARCH,
+      span: guide.height,
+    },
+    bottom: {
+      start: { x: guide.x, y: guide.y + guide.height },
+      end: { x: guide.x + guide.width, y: guide.y + guide.height },
+      outward: { x: 0, y: 1 },
+      outwardLimit: gray.height - 1 - (guide.y + guide.height),
+      inwardLimit: guide.height * CARD_INWARD_SEARCH,
+      span: guide.height,
+    },
+  };
+}
+
+function grayAt(gray, x, y) {
+  const column = Math.round(x);
+  const row = Math.round(y);
+  if (column < 0 || column >= gray.width || row < 0 || row >= gray.height) {
+    return null;
+  }
+  return gray.data[row * gray.width + column];
+}
+
+// All border candidates of one sub-segment of a guide side. A candidate is an
+// offset across the side where a continuous single-polarity brightness step
+// runs along most of the sub-segment.
+function subsegmentBorderCandidates(
+  gray,
+  side,
+  index,
+  fromProgress,
+  toProgress,
+) {
+  const deltaX = side.end.x - side.start.x;
+  const deltaY = side.end.y - side.start.y;
+  const length = Math.hypot(deltaX, deltaY);
+  const sampleCount = Math.max(
+    8,
+    Math.round((toProgress - fromProgress) * length),
+  );
+  const maximumOutward = Math.max(0, Math.floor(side.outwardLimit - 3));
+  const maximumInward = Math.ceil(side.inwardLimit);
+  const candidates = [];
+  let run = null;
+  for (let offset = maximumOutward; offset >= -maximumInward; offset -= 1) {
+    let covered = 0;
+    let positive = 0;
+    let stepTotal = 0;
+    for (let sample = 0; sample < sampleCount; sample += 1) {
+      const progress =
+        fromProgress +
+        ((sample + 0.5) / sampleCount) * (toProgress - fromProgress);
+      const x = side.start.x + deltaX * progress + side.outward.x * offset;
+      const y = side.start.y + deltaY * progress + side.outward.y * offset;
+      const outsideNear = grayAt(
+        gray,
+        x + side.outward.x * 1.5,
+        y + side.outward.y * 1.5,
+      );
+      const outsideFar = grayAt(
+        gray,
+        x + side.outward.x * 3,
+        y + side.outward.y * 3,
+      );
+      const insideNear = grayAt(
+        gray,
+        x - side.outward.x * 1.5,
+        y - side.outward.y * 1.5,
+      );
+      const insideFar = grayAt(
+        gray,
+        x - side.outward.x * 3,
+        y - side.outward.y * 3,
+      );
+      // Pixels outside the photo count as "no border here".
+      if (
+        outsideNear === null ||
+        outsideFar === null ||
+        insideNear === null ||
+        insideFar === null
+      ) {
+        continue;
+      }
+      const step =
+        (outsideNear + outsideFar) / 2 - (insideNear + insideFar) / 2;
+      stepTotal += step;
+      if (Math.abs(step) >= CARD_EDGE_MIN_STEP) {
+        covered += 1;
+        if (step > 0) positive += 1;
+      }
+    }
+    const coverage = covered / sampleCount;
+    const polarity =
+      covered > 0 ? Math.max(positive, covered - positive) / covered : 0;
+    const meanStep = stepTotal / sampleCount;
+    const qualifies =
+      coverage >= CARD_EDGE_MIN_COVERAGE &&
+      polarity >= CARD_EDGE_MIN_POLARITY &&
+      Math.abs(meanStep) >= CARD_EDGE_MIN_MEAN_STEP;
+    if (qualifies) {
+      const sign = Math.sign(meanStep);
+      if (run && run.sign === sign && run.lastOffset === offset + 1) {
+        run.lastOffset = offset;
+      } else {
+        run = {
+          index,
+          along: (fromProgress + toProgress) / 2,
+          offset,
+          lastOffset: offset,
+          sign,
+        };
+        candidates.push(run);
+      }
+    } else {
+      run = null;
+    }
+  }
+  // The step operator reaches 3 px to either side, so a border yields a short
+  // run of qualifying offsets centred on the true border position.
+  return candidates.map(({ index, along, offset, lastOffset, sign }) => ({
+    index,
+    along,
+    offset: (offset + lastOffset) / 2,
+    sign,
+  }));
+}
+
+function supportedCardLine(first, second, candidates, residualLimit) {
+  const slope = (second.offset - first.offset) / (second.along - first.along);
+  const intercept = first.offset - slope * first.along;
+  const bestPerSubsegment = new Map();
+  for (const candidate of candidates) {
+    if (candidate.sign !== first.sign) continue;
+    const residual = Math.abs(
+      candidate.offset - (slope * candidate.along + intercept),
+    );
+    if (residual > residualLimit) continue;
+    const previous = bestPerSubsegment.get(candidate.index);
+    if (!previous || residual < previous.residual) {
+      bestPerSubsegment.set(candidate.index, { candidate, residual });
+    }
+  }
+  return [...bestPerSubsegment.values()].map(({ candidate }) => candidate);
+}
+
+function leastSquaresCardLine(points) {
+  const count = points.length;
+  const meanAlong =
+    points.reduce((total, point) => total + point.along, 0) / count;
+  const meanOffset =
+    points.reduce((total, point) => total + point.offset, 0) / count;
+  let numerator = 0;
+  let denominator = 0;
+  for (const point of points) {
+    numerator += (point.along - meanAlong) * (point.offset - meanOffset);
+    denominator += (point.along - meanAlong) ** 2;
+  }
+  const slope = denominator > 1e-9 ? numerator / denominator : 0;
+  return { slope, intercept: meanOffset - slope * meanAlong };
+}
+
+// Outermost straight border per polarity that enough sub-segments support.
+// Printed content inside the card (portrait frame, header text) therefore
+// never replaces a border that lies further out, and isolated noise never
+// forms a supported line. Each border also lists the distinct supported lines
+// of the same polarity further in (`inner`, outermost first): a straight
+// background edge outside the card (shadow, desk edge, mat) can be the
+// outermost line, and the card border is then one of these.
+function outermostSupportedCardBorders(candidates, residualLimit) {
+  const bestBySign = new Map();
+  const fittedBySign = new Map();
+  for (let first = 0; first < candidates.length; first += 1) {
+    for (let second = first + 1; second < candidates.length; second += 1) {
+      const a = candidates[first];
+      const b = candidates[second];
+      if (a.index === b.index || a.sign !== b.sign) continue;
+      const inliers = supportedCardLine(a, b, candidates, residualLimit);
+      if (inliers.length < CARD_MIN_SUPPORTING_SUBSEGMENTS) continue;
+      const fitted = leastSquaresCardLine(inliers);
+      const outwardness = fitted.slope * 0.5 + fitted.intercept;
+      const line = {
+        ...fitted,
+        outwardness,
+        support: inliers.length,
+        residual:
+          inliers.reduce(
+            (total, point) =>
+              total +
+              Math.abs(
+                point.offset - (fitted.slope * point.along + fitted.intercept),
+              ),
+            0,
+          ) / inliers.length,
+        sign: a.sign,
+      };
+      if (!fittedBySign.has(a.sign)) fittedBySign.set(a.sign, []);
+      fittedBySign.get(a.sign).push(line);
+      const best = bestBySign.get(a.sign);
+      if (
+        !best ||
+        outwardness > best.outwardness + residualLimit ||
+        (Math.abs(outwardness - best.outwardness) <= residualLimit &&
+          inliers.length > best.support)
+      ) {
+        bestBySign.set(a.sign, line);
+      }
+    }
+  }
+  for (const [sign, best] of bestBySign) {
+    bestBySign.set(sign, {
+      ...best,
+      inner: distinctInnerCardLines(
+        fittedBySign.get(sign),
+        best.outwardness - residualLimit,
+        residualLimit,
+      ),
+    });
+  }
+  return bestBySign;
+}
+
+// Groups the supported lines further in than `limit` into distinct lines
+// (outermost first). Each group keeps its best supported, best fitting line,
+// so a regular pattern (stripes, wood grain) does not stand in for a straight
+// border with a slanted line through several of its edges.
+function distinctInnerCardLines(lines, limit, residualLimit) {
+  const inner = lines
+    .filter((line) => line.outwardness < limit)
+    .sort((left, right) => right.outwardness - left.outwardness);
+  const groups = [];
+  for (const line of inner) {
+    const group = groups.at(-1);
+    if (!group || line.outwardness < group.top - residualLimit) {
+      groups.push({ top: line.outwardness, line });
+    } else if (
+      line.support > group.line.support ||
+      (line.support === group.line.support &&
+        line.residual < group.line.residual)
+    ) {
+      group.line = line;
+    }
+  }
+  return groups.map(({ line }) => line);
+}
+
+function cardBorderLineInImage(side, line) {
+  const point = (progress) => {
+    const offset = line.slope * progress + line.intercept;
+    return {
+      x:
+        side.start.x +
+        (side.end.x - side.start.x) * progress +
+        side.outward.x * offset,
+      y:
+        side.start.y +
+        (side.end.y - side.start.y) * progress +
+        side.outward.y * offset,
+    };
+  };
+  return { start: point(0), end: point(1) };
+}
+
+const CARD_SIDE_NEIGHBOURS = Object.freeze({
+  left: ['top', 'bottom'],
+  right: ['top', 'bottom'],
+  top: ['left', 'right'],
+  bottom: ['left', 'right'],
+});
+const CARD_SIDE_CORNERS = Object.freeze({
+  left: ['topLeft', 'bottomLeft'],
+  right: ['topRight', 'bottomRight'],
+  top: ['topLeft', 'topRight'],
+  bottom: ['bottomLeft', 'bottomRight'],
+});
+
+function cardCornerName(side, neighbour) {
+  const vertical = side === 'top' || side === 'bottom' ? side : neighbour;
+  const horizontal = side === 'left' || side === 'right' ? side : neighbour;
+  return `${vertical}${horizontal[0].toUpperCase()}${horizontal.slice(1)}`;
+}
+
+// Offset (outward from the guide side) of the uploaded crop minus its gap.
+function cardCropLimitOffset(name, guide, output, borderGap) {
+  const gapX = output.width * borderGap;
+  const gapY = output.height * borderGap;
+  if (name === 'left') return guide.x - (output.x + gapX);
+  if (name === 'right') {
+    return output.x + output.width - gapX - (guide.x + guide.width);
+  }
+  if (name === 'top') return guide.y - (output.y + gapY);
+  return output.y + output.height - gapY - (guide.y + guide.height);
+}
+
+function cardSideProgress(side, point) {
+  const deltaX = side.end.x - side.start.x;
+  const deltaY = side.end.y - side.start.y;
+  return (
+    ((point.x - side.start.x) * deltaX + (point.y - side.start.y) * deltaY) /
+    (deltaX * deltaX + deltaY * deltaY)
+  );
+}
+
+function cardLineOffset(line, progress) {
+  return line.slope * progress + line.intercept;
+}
+
+// Mean and standard deviation of the grey values `from`..`to` pixels outward
+// of a border (negative values lie inside the card), sampled along the middle
+// of the quad edge between `start` and `end`. `reach(base)` may cap `to` per
+// sample.
+function cardBandStatistics(
+  gray,
+  side,
+  start,
+  end,
+  from,
+  to,
+  reach = () => to,
+) {
+  let total = 0;
+  let squares = 0;
+  let count = 0;
+  for (let sample = 0; sample < CARD_STRIP_SAMPLES; sample += 1) {
+    const share = 0.15 + (0.7 * (sample + 0.5)) / CARD_STRIP_SAMPLES;
+    const base = {
+      x: start.x + (end.x - start.x) * share,
+      y: start.y + (end.y - start.y) * share,
+    };
+    const last = Math.min(to, reach(base));
+    for (let distance = from; distance <= last; distance += 1) {
+      const value = grayAt(
+        gray,
+        base.x + side.outward.x * distance,
+        base.y + side.outward.y * distance,
+      );
+      if (value === null) continue;
+      total += value;
+      squares += value * value;
+      count += 1;
+    }
+  }
+  if (count < CARD_STRIP_SAMPLES) return null;
+  const mean = total / count;
+  return {
+    mean,
+    deviation: Math.sqrt(Math.max(0, squares / count - mean * mean)),
+  };
+}
+
+// True when the neighbouring border runs on beyond the corner into the strip
+// outside `side`: the brightness still steps across its extension, so the
+// card itself continues there and the strip is not background.
+function cardBorderContinuesIntoStrip(
+  gray,
+  side,
+  neighbourSide,
+  neighbourLine,
+  corner,
+  outerLine,
+) {
+  const far = lineIntersection(neighbourLine, outerLine);
+  if (!far) return true;
+  const length = Math.hypot(far.x - corner.x, far.y - corner.y);
+  const directionX = (far.x - corner.x) / Math.max(length, 1e-9);
+  const directionY = (far.y - corner.y) / Math.max(length, 1e-9);
+  if (directionX * side.outward.x + directionY * side.outward.y <= 0) {
+    return true;
+  }
+  const last = Math.min(
+    length - CARD_STRIP_CLEARANCE,
+    CARD_CORNER_START +
+      Math.max(
+        CARD_CORNER_MIN_REACH,
+        (length - CARD_CORNER_START - CARD_STRIP_CLEARANCE) / 2,
+      ),
+  );
+  const normal = neighbourSide.outward;
+  let valid = 0;
+  let continued = 0;
+  for (let distance = CARD_CORNER_START; distance <= last; distance += 1) {
+    const x = corner.x + directionX * distance;
+    const y = corner.y + directionY * distance;
+    const outsideNear = grayAt(gray, x + normal.x * 1.5, y + normal.y * 1.5);
+    const outsideFar = grayAt(gray, x + normal.x * 3, y + normal.y * 3);
+    const insideNear = grayAt(gray, x - normal.x * 1.5, y - normal.y * 1.5);
+    const insideFar = grayAt(gray, x - normal.x * 3, y - normal.y * 3);
+    if (
+      outsideNear === null ||
+      outsideFar === null ||
+      insideNear === null ||
+      insideFar === null
+    ) {
+      continue;
+    }
+    valid += 1;
+    const step = (outsideNear + outsideFar) / 2 - (insideNear + insideFar) / 2;
+    if (Math.abs(step) >= CARD_EDGE_MIN_STEP) continued += 1;
+  }
+  return valid < 3 || continued / valid >= CARD_CORNER_CONTINUATION_SHARE;
+}
+
+// Every skipped strip (between a side's outermost line and its chosen inner
+// line) must be background:
+// - the neighbouring borders stop at the corner instead of running on into
+//   the strip (a cut card continues there),
+// - the strip differs from the card just inside the chosen line in the
+//   direction of the card's brightness step,
+// - it is closer to the background beside the kept borders than to the card
+//   just inside them.
+// Without a kept border there is no such reference; the strips must then be
+// one uniform surface around the card (a mat or wallet), unlike printed card
+// content between a cut card's border and an inner line.
+function cardStripsAreBackground(chosen, outermost, evaluation, context) {
+  const { gray, sides } = context;
+  const names = Object.keys(chosen);
+  const band = (name, from, to, reach) => {
+    const [start, end] = CARD_SIDE_CORNERS[name].map(
+      (corner) => evaluation.quad[corner],
+    );
+    return cardBandStatistics(gray, sides[name], start, end, from, to, reach);
+  };
+  const references = names
+    .filter((name) => chosen[name] === outermost[name])
+    .map((name) => ({
+      inside: band(name, -CARD_BAND_FAR, -CARD_BAND_NEAR),
+      outside: band(name, CARD_BAND_NEAR, CARD_BAND_FAR),
+    }))
+    .filter(({ inside, outside }) => inside && outside);
+  const average = (values) =>
+    values.reduce((total, value) => total + value, 0) / values.length;
+  const reference =
+    references.length > 0
+      ? {
+          inside: average(references.map(({ inside }) => inside.mean)),
+          outside: average(references.map(({ outside }) => outside.mean)),
+        }
+      : null;
+  const stripMeans = [];
+  for (const name of names.filter((side) => chosen[side] !== outermost[side])) {
+    const side = sides[name];
+    const outer = outermost[name];
+    const inner = chosen[name];
+    const strip = band(
+      name,
+      CARD_STRIP_CLEARANCE,
+      Number.POSITIVE_INFINITY,
+      (base) => {
+        const progress = cardSideProgress(side, base);
+        return (
+          cardLineOffset(outer, progress) -
+          cardLineOffset(inner, progress) -
+          CARD_STRIP_CLEARANCE
+        );
+      },
+    );
+    const card = band(name, -CARD_BAND_FAR, -CARD_BAND_NEAR);
+    if (!strip || !card) return false;
+    if ((strip.mean - card.mean) * inner.sign < CARD_EDGE_MIN_MEAN_STEP) {
+      return false;
+    }
+    if (reference) {
+      if (
+        Math.abs(strip.mean - reference.outside) >=
+        Math.abs(strip.mean - reference.inside)
+      ) {
+        return false;
+      }
+    } else if (strip.deviation > CARD_UNIFORM_STRIP_DEVIATION) {
+      return false;
+    }
+    const outerLine = cardBorderLineInImage(side, outer);
+    for (const neighbour of CARD_SIDE_NEIGHBOURS[name]) {
+      if (
+        cardBorderContinuesIntoStrip(
+          gray,
+          side,
+          sides[neighbour],
+          evaluation.imageLines[neighbour],
+          evaluation.quad[cardCornerName(name, neighbour)],
+          outerLine,
+        )
+      ) {
+        return false;
+      }
+    }
+    stripMeans.push(strip.mean);
+  }
+  return (
+    reference !== null ||
+    Math.max(...stripMeans) - Math.min(...stripMeans) <=
+      CARD_UNIFORM_STRIP_SPREAD
+  );
+}
+
+// Quadrilateral from one border line per side, checked against the uploaded
+// crop, the ID-1 aspect and the minimum size. `reason` is null when it fits.
+function evaluateCardQuad(lines, context) {
+  const { sides, guide, output, gray, image, aspectRatio, borderGap } = context;
+  const support = Object.fromEntries(
+    Object.entries(lines).map(([name, line]) => [name, line.support]),
+  );
+  const imageLines = Object.fromEntries(
+    Object.entries(lines).map(([name, line]) => [
+      name,
+      cardBorderLineInImage(sides[name], line),
+    ]),
+  );
+  const quad = {
+    topLeft: lineIntersection(imageLines.top, imageLines.left),
+    topRight: lineIntersection(imageLines.top, imageLines.right),
+    bottomRight: lineIntersection(imageLines.bottom, imageLines.right),
+    bottomLeft: lineIntersection(imageLines.bottom, imageLines.left),
+  };
+  if (Object.values(quad).some((point) => !point)) {
+    return { reason: 'geometry' };
+  }
+  try {
+    assertQuad(quad);
+  } catch {
+    return { reason: 'geometry' };
+  }
+  const gapX = output.width * borderGap;
+  const gapY = output.height * borderGap;
+  const inside = QUAD_POINT_NAMES.every((name) => {
+    const point = quad[name];
+    return (
+      point.x >= output.x + gapX &&
+      point.x <= output.x + output.width - gapX &&
+      point.y >= output.y + gapY &&
+      point.y <= output.y + output.height - gapY
+    );
+  });
+  const distance = (first, second) =>
+    Math.hypot(first.x - second.x, first.y - second.y);
+  const cardWidth =
+    (distance(quad.topLeft, quad.topRight) +
+      distance(quad.bottomLeft, quad.bottomRight)) /
+    2;
+  const cardHeight =
+    (distance(quad.topLeft, quad.bottomLeft) +
+      distance(quad.topRight, quad.bottomRight)) /
+    2;
+  const detectedAspect = cardWidth / Math.max(1, cardHeight);
+  const metrics = {
+    support,
+    consistentPolarity: context.consistentPolarity,
+    detectedAspect,
+    widthShare: cardWidth / guide.width,
+    quad: mapQuad(quad, (point) => ({
+      x: (point.x / gray.width) * image.width,
+      y: (point.y / gray.height) * image.height,
+    })),
+  };
+  let reason = null;
+  if (!inside) reason = 'outside-crop';
+  else if (
+    Math.abs(detectedAspect - aspectRatio) / aspectRatio >
+    CARD_ASPECT_TOLERANCE
+  ) {
+    reason = 'aspect';
+  } else if (cardWidth < guide.width * CARD_MIN_GUIDE_SHARE) {
+    reason = 'too-small';
+  }
+  return { reason, metrics, quad, imageLines };
+}
+
+// A straight background edge just outside a complete card (shadow, desk or
+// table edge, a mat or wallet under the card, a plank seam, the edge of a
+// sheet of paper) can show the same brightness step as the card border and is
+// then the outermost line on its side; the quadrilateral leaves the uploaded
+// crop although the card does not. Tries the inner lines of the sides,
+// outermost first, and keeps a quadrilateral only if it fits and every
+// skipped strip is background (cardStripsAreBackground). A cut card keeps
+// its outermost lines: its neighbouring borders run on into the strip.
+// Every line of the new quadrilateral must be a clean straight border (most
+// sub-segments, small residual); spurious lines through printed text are
+// not. A side keeps its outermost line only if no supported line of either
+// polarity lies further out: otherwise that line may be the real (cut) card
+// border and the kept line printed content, so nothing can be trusted.
+function cardQuadBehindBackgroundEdges(outermost, bordersBySide, context) {
+  const { guide, output, borderGap, sides } = context;
+  const names = Object.keys(outermost);
+  const clean = (line) =>
+    line.support >= CARD_RESCUE_MIN_SUPPORT &&
+    line.residual <= CARD_RESCUE_MAX_RESIDUAL;
+  const options = names.map((name) => {
+    const line = outermost[name];
+    const residualLimit = sides[name].span * CARD_LINE_RESIDUAL + 1.5;
+    const trusted =
+      clean(line) &&
+      [...bordersBySide[name].values()].every(
+        (other) => other.outwardness <= line.outwardness + residualLimit,
+      );
+    const limit = cardCropLimitOffset(name, guide, output, borderGap);
+    const inner = (bordersBySide[name].get(line.sign)?.inner ?? [])
+      .filter((candidate) => candidate.outwardness <= limit && clean(candidate))
+      .slice(0, CARD_MAX_INNER_BORDERS);
+    return trusted ? [line, ...inner] : [null, ...inner];
+  });
+  const combinations = [];
+  const collect = (index, choice, depth) => {
+    if (index === names.length) {
+      if (depth > 0) combinations.push({ choice: [...choice], depth });
+      return;
+    }
+    for (let option = 0; option < options[index].length; option += 1) {
+      if (!options[index][option]) continue;
+      choice.push(option);
+      collect(index + 1, choice, depth + option);
+      choice.pop();
+    }
+  };
+  collect(0, [], 0);
+  combinations.sort((left, right) => left.depth - right.depth);
+  let checked = 0;
+  for (const { choice } of combinations) {
+    const chosen = Object.fromEntries(
+      names.map((name, index) => [name, options[index][choice[index]]]),
+    );
+    const evaluation = evaluateCardQuad(chosen, context);
+    if (evaluation.reason !== null) continue;
+    checked += 1;
+    if (checked > CARD_MAX_BACKGROUND_CHECKS) break;
+    if (cardStripsAreBackground(chosen, outermost, evaluation, context)) {
+      return {
+        ...evaluation,
+        metrics: {
+          ...evaluation.metrics,
+          backgroundEdges: names.filter(
+            (name) => chosen[name] !== outermost[name],
+          ),
+        },
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Whole-card check for ID-1 card captures. `image` is the analysed region
+ * (guide plus CARD_COMPLETENESS_ANALYSIS_MARGIN); `guideRect` and
+ * `outputRect` (the uploaded crop) are given in its pixel coordinates.
+ * The card is complete only if all four borders are found, their polarity is
+ * consistent, the corner quadrilateral is plausible for an ID-1 card and lies
+ * inside the uploaded crop with a small gap. This is a geometric check, not a
+ * document-type check.
+ */
+export function analyzeCardCompleteness(
+  image,
+  {
+    guideRect,
+    outputRect,
+    aspectRatio = ID_CARD_ASPECT_RATIO,
+    borderGap = CARD_BORDER_GAP,
+    analysisLongEdge = CARD_ANALYSIS_LONG_EDGE,
+  } = {},
+) {
+  assertImageShape(image);
+  assertRect(guideRect, 'Der Scanrahmen ist ungültig.');
+  assertRect(outputRect, 'Der Bildausschnitt ist ungültig.');
+  const gray = grayscaleGrid(image, analysisLongEdge);
+  try {
+    return cardCompletenessInGray(gray, image, {
+      guideRect,
+      outputRect,
+      aspectRatio,
+      borderGap,
+    });
+  } finally {
+    gray.data.fill(0);
+  }
+}
+
+// One border line per side for the given card polarity, checked as a
+// quadrilateral (with the background-edge rescue). `failure` is set when the
+// lines cannot form a card at all.
+function cardPolarityEvaluation(
+  cardSign,
+  bordersBySide,
+  context,
+  { rescue = true } = {},
+) {
+  const lines = {};
+  const support = {};
+  for (const [name, borders] of Object.entries(bordersBySide)) {
+    const line =
+      borders.get(cardSign) ||
+      [...borders.values()].sort(
+        (left, right) => right.outwardness - left.outwardness,
+      )[0];
+    support[name] = line?.support ?? 0;
+    if (line) lines[name] = line;
+  }
+  const missing = Object.keys(context.sides).filter((name) => !lines[name]);
+  if (missing.length > 0) {
+    return { support, failure: { reason: 'edge-missing', extra: { missing } } };
+  }
+  const signs = Object.values(lines).map((line) => line.sign);
+  const consistentPolarity = Math.max(
+    signs.filter((sign) => sign > 0).length,
+    signs.filter((sign) => sign < 0).length,
+  );
+  if (consistentPolarity < 3) {
+    return {
+      support,
+      failure: { reason: 'polarity', extra: { consistentPolarity } },
+    };
+  }
+  const quadContext = { ...context, consistentPolarity };
+  let evaluation = evaluateCardQuad(lines, quadContext);
+  if (
+    rescue &&
+    (evaluation.reason === 'outside-crop' || evaluation.reason === 'aspect')
+  ) {
+    evaluation =
+      cardQuadBehindBackgroundEdges(lines, bordersBySide, quadContext) ??
+      evaluation;
+  }
+  return { support, lines, evaluation };
+}
+
+// Both polarities on every side, the outer one taken as the card border. A
+// light card on a darker holder, wallet or mat on a lighter desk looks like
+// a framed card: the outer lines are then the holder edge, which leaves the
+// crop. The inner polarity is the card only if its own quadrilateral fits
+// and the strip between the two polarities is one uniform surface that
+// differs from the card (cardStripsAreBackground). A thin printed rim (no
+// strip on any side) and a wide colour band flush with one edge (inner
+// quadrilateral clearly off ID-1) keep the outer border. A plain print-free
+// margin around a straight-edged panel can still pass when the card is too
+// close; ID cards, residence permits, driving licences, health and bank
+// cards are printed up to the edge, so only badge-like cards look like that.
+// A tighter aspect rule was tried and refused complete cards on a holder at
+// ordinary phone tilt.
+function cardPolarityOnTie(outerSign, outer, bordersBySide, context) {
+  const reason = outer.evaluation?.reason;
+  if (reason !== 'outside-crop' && reason !== 'aspect') return outer;
+  const inner = cardPolarityEvaluation(-outerSign, bordersBySide, context, {
+    rescue: false,
+  });
+  if (inner.failure || inner.evaluation.reason !== null) return outer;
+  const aspectError = ({ metrics }) =>
+    Math.abs(metrics.detectedAspect - context.aspectRatio) /
+    context.aspectRatio;
+  if (aspectError(inner.evaluation) > CARD_TIE_MAX_ASPECT_ERROR) return outer;
+  // A side whose inner-polarity line is already outermost (the holder ends
+  // beyond the photo there) keeps it as a reference border.
+  const outermost = Object.fromEntries(
+    Object.entries(inner.lines).map(([name, line]) => {
+      const other = outer.lines[name];
+      const residualLimit = context.sides[name].span * CARD_LINE_RESIDUAL + 1.5;
+      return [
+        name,
+        other && other.outwardness > line.outwardness + residualLimit
+          ? other
+          : line,
+      ];
+    }),
+  );
+  // At least one side must show the strip between the two polarities;
+  // otherwise nothing tells a holder from a thin printed rim.
+  if (
+    Object.keys(outermost).every(
+      (name) => outermost[name] === inner.lines[name],
+    )
+  ) {
+    return outer;
+  }
+  const quadContext = {
+    ...context,
+    consistentPolarity: inner.evaluation.metrics.consistentPolarity,
+  };
+  return cardStripsAreBackground(
+    inner.lines,
+    outermost,
+    inner.evaluation,
+    quadContext,
+  )
+    ? inner
+    : outer;
+}
+
+function cardCompletenessInGray(
+  gray,
+  image,
+  { guideRect, outputRect, aspectRatio, borderGap },
+) {
+  const guide = normalizedRect(
+    guideRect,
+    image.width,
+    image.height,
+    gray.width,
+    gray.height,
+  );
+  const output = normalizedRect(
+    outputRect,
+    image.width,
+    image.height,
+    gray.width,
+    gray.height,
+  );
+  const sides = cardSideDefinitions(guide, gray);
+  const bordersBySide = {};
+  for (const [name, side] of Object.entries(sides)) {
+    const candidates = [];
+    for (let index = 0; index < CARD_SUBSEGMENTS; index += 1) {
+      const from = 0.05 + (index / CARD_SUBSEGMENTS) * 0.9;
+      const to = 0.05 + ((index + 1) / CARD_SUBSEGMENTS) * 0.9;
+      candidates.push(
+        ...subsegmentBorderCandidates(gray, side, index, from, to),
+      );
+    }
+    const residualLimit = side.span * CARD_LINE_RESIDUAL + 1.5;
+    bordersBySide[name] = outermostSupportedCardBorders(
+      candidates,
+      residualLimit,
+    );
+  }
+  // Card polarity: the brightness step (background minus card) found on most
+  // sides. A background object next to the card usually shows the opposite
+  // step at its near edge and is ignored on that side; one with the same
+  // step is handled by cardQuadBehindBackgroundEdges. On a tie (printed
+  // content near every border, or a darker holder under a light card, shows
+  // the other step too) the card border is the polarity that lies outermost
+  // on more sides; see cardPolarityOnTie for the holder case.
+  const sidesWithSign = (sign) =>
+    Object.values(bordersBySide).filter((borders) => borders.has(sign)).length;
+  const outermostSidesWithSign = (sign) =>
+    Object.values(bordersBySide).filter(
+      (borders) =>
+        borders.has(sign) &&
+        (!borders.has(-sign) ||
+          borders.get(sign).outwardness > borders.get(-sign).outwardness),
+    ).length;
+  const tie = sidesWithSign(1) === sidesWithSign(-1);
+  const [positive, negative] = tie
+    ? [outermostSidesWithSign(1), outermostSidesWithSign(-1)]
+    : [sidesWithSign(1), sidesWithSign(-1)];
+  const context = {
+    sides,
+    guide,
+    output,
+    gray,
+    image,
+    aspectRatio,
+    borderGap,
+  };
+  const outerSign = positive > negative ? 1 : -1;
+  const outer = cardPolarityEvaluation(outerSign, bordersBySide, context);
+  const { support, failure, evaluation } = tie
+    ? cardPolarityOnTie(outerSign, outer, bordersBySide, context)
+    : outer;
+  const reject = (reason, extra = {}) => ({
+    accepted: false,
+    status: 'card-incomplete',
+    reason,
+    message: CARD_INCOMPLETE_MESSAGE,
+    metrics: { support, ...extra },
+  });
+  if (failure) return reject(failure.reason, failure.extra);
+  if (evaluation.reason === 'geometry') return reject('geometry');
+  if (evaluation.reason === 'too-small') {
+    return {
+      ...reject('too-small', evaluation.metrics),
+      message: CARD_TOO_SMALL_MESSAGE,
+    };
+  }
+  if (evaluation.reason) return reject(evaluation.reason, evaluation.metrics);
+  return {
+    accepted: true,
+    status: 'accepted',
+    reason: null,
+    message: 'Karte vollständig im Bild.',
+    metrics: evaluation.metrics,
+  };
+}
+
 function calculateQualityMetrics(image, grayscale) {
   const insetX = Math.max(1, Math.floor(grayscale.width * 0.02));
   const insetY = Math.max(1, Math.floor(grayscale.height * 0.02));
@@ -1854,7 +3604,7 @@ export function analyzeCaptureQuality(
   ) {
     return qualityResult(
       'resolution',
-      'Die Aufnahme ist zu klein. Bitte den Ausweis etwas näher aufnehmen.',
+      'Die Aufnahme ist zu klein. Bitte das Dokument etwas näher aufnehmen.',
       metrics,
     );
   }
@@ -1967,6 +3717,30 @@ export function coverSourceRect(
   return { x: 0, y: (sourceHeight - height) / 2, width: sourceWidth, height };
 }
 
+/** Returns the uncropped camera image inside an object-fit: contain view. */
+export function containViewRect(
+  sourceWidth,
+  sourceHeight,
+  viewWidth,
+  viewHeight,
+) {
+  if (
+    ![sourceWidth, sourceHeight, viewWidth, viewHeight].every(
+      (value) => Number.isFinite(value) && value > 0,
+    )
+  ) {
+    throw new TypeError('Die Kameraabmessungen sind ungültig.');
+  }
+  const sourceRatio = sourceWidth / sourceHeight;
+  const viewRatio = viewWidth / viewHeight;
+  if (sourceRatio > viewRatio) {
+    const height = viewWidth / sourceRatio;
+    return { x: 0, y: (viewHeight - height) / 2, width: viewWidth, height };
+  }
+  const width = viewHeight * sourceRatio;
+  return { x: (viewWidth - width) / 2, y: 0, width, height: viewHeight };
+}
+
 /** Maps the fixed on-screen guide to the exact pixels visible behind it. */
 export function guideCropInSource(
   guideRect,
@@ -1985,17 +3759,26 @@ export function guideCropInSource(
   ) {
     throw new TypeError('Der Scanrahmen ist ungültig.');
   }
-  const sourceCrop = coverSourceRect(
+  const cameraView = containViewRect(
     sourceWidth,
     sourceHeight,
     viewWidth,
     viewHeight,
   );
+  const epsilon = 0.5;
+  if (
+    guideRect.x < cameraView.x - epsilon ||
+    guideRect.y < cameraView.y - epsilon ||
+    guideRect.x + guideRect.width > cameraView.x + cameraView.width + epsilon ||
+    guideRect.y + guideRect.height > cameraView.y + cameraView.height + epsilon
+  ) {
+    throw new TypeError('Der Scanrahmen liegt außerhalb des Kamerabilds.');
+  }
   return {
-    x: sourceCrop.x + (guideRect.x / viewWidth) * sourceCrop.width,
-    y: sourceCrop.y + (guideRect.y / viewHeight) * sourceCrop.height,
-    width: (guideRect.width / viewWidth) * sourceCrop.width,
-    height: (guideRect.height / viewHeight) * sourceCrop.height,
+    x: ((guideRect.x - cameraView.x) / cameraView.width) * sourceWidth,
+    y: ((guideRect.y - cameraView.y) / cameraView.height) * sourceHeight,
+    width: (guideRect.width / cameraView.width) * sourceWidth,
+    height: (guideRect.height / cameraView.height) * sourceHeight,
   };
 }
 
@@ -2009,23 +3792,24 @@ export function guideQuadInSource(
 ) {
   assertQuad(guideQuad);
   const bounds = quadBounds(guideQuad);
-  if (
-    bounds.x < 0 ||
-    bounds.y < 0 ||
-    bounds.x + bounds.width > viewWidth ||
-    bounds.y + bounds.height > viewHeight
-  ) {
-    throw new TypeError('Das Scanviereck liegt außerhalb des Kamerabilds.');
-  }
-  const sourceCrop = coverSourceRect(
+  const cameraView = containViewRect(
     sourceWidth,
     sourceHeight,
     viewWidth,
     viewHeight,
   );
+  const epsilon = 0.5;
+  if (
+    bounds.x < cameraView.x - epsilon ||
+    bounds.y < cameraView.y - epsilon ||
+    bounds.x + bounds.width > cameraView.x + cameraView.width + epsilon ||
+    bounds.y + bounds.height > cameraView.y + cameraView.height + epsilon
+  ) {
+    throw new TypeError('Das Scanviereck liegt außerhalb des Kamerabilds.');
+  }
   return mapQuad(guideQuad, (point) => ({
-    x: sourceCrop.x + (point.x / viewWidth) * sourceCrop.width,
-    y: sourceCrop.y + (point.y / viewHeight) * sourceCrop.height,
+    x: ((point.x - cameraView.x) / cameraView.width) * sourceWidth,
+    y: ((point.y - cameraView.y) / cameraView.height) * sourceHeight,
   }));
 }
 
@@ -2247,6 +4031,60 @@ export function normalizedIdCrop(
   const x = clamp(centerX - width / 2, 0, frameWidth - width);
   const y = clamp(centerY - height / 2, 0, frameHeight - height);
   return { x, y, width, height };
+}
+
+/**
+ * Geometry shared by the live gate and the frozen photo: `output` (the
+ * upload) is the guide plus CARD_CAPTURE_OUTPUT_MARGIN at the same ID-1
+ * aspect; `region` (the analysed area) is the guide plus
+ * CARD_COMPLETENESS_ANALYSIS_MARGIN, clamped to the camera frame and always
+ * containing `output`. It may reach beyond the visible camera stage.
+ */
+export function cardCompletenessLayout(
+  guideInSource,
+  sourceWidth,
+  sourceHeight,
+  aspectRatio = ID_CARD_ASPECT_RATIO,
+) {
+  assertRect(guideInSource, 'Der Scanrahmen ist ungültig.');
+  if (
+    !Number.isFinite(sourceWidth) ||
+    !Number.isFinite(sourceHeight) ||
+    sourceWidth <= 0 ||
+    sourceHeight <= 0
+  ) {
+    throw new TypeError('Die Bildabmessungen sind ungültig.');
+  }
+  const output = normalizedIdCrop(
+    guideInSource,
+    sourceWidth,
+    sourceHeight,
+    CARD_CAPTURE_OUTPUT_MARGIN,
+    'landscape',
+    aspectRatio,
+  );
+  const marginX = guideInSource.width * CARD_COMPLETENESS_ANALYSIS_MARGIN;
+  const marginY = guideInSource.height * CARD_COMPLETENESS_ANALYSIS_MARGIN;
+  const left = Math.max(0, Math.min(output.x, guideInSource.x - marginX));
+  const top = Math.max(0, Math.min(output.y, guideInSource.y - marginY));
+  const right = Math.min(
+    sourceWidth,
+    Math.max(
+      output.x + output.width,
+      guideInSource.x + guideInSource.width + marginX,
+    ),
+  );
+  const bottom = Math.min(
+    sourceHeight,
+    Math.max(
+      output.y + output.height,
+      guideInSource.y + guideInSource.height + marginY,
+    ),
+  );
+  return {
+    output,
+    region: { x: left, y: top, width: right - left, height: bottom - top },
+  };
 }
 
 export function portraitCaptureLayout(

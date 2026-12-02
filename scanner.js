@@ -1,32 +1,55 @@
 import {
   analyzeCaptureQuality,
   analyzeDocumentPresence,
-  analyzeFramePosition,
+  automaticCaptureSlot,
   canCompleteDocumentSession,
-  coverSourceRect,
-  createHoldState,
+  containViewRect,
+  documentAcceptsSlot,
+  documentScanEdgeMinimums,
   documentScanStatus,
-  drawPortraitCropAsLandscape,
+  documentSlotsForDefinition,
+  drawPerspectiveQuadAsRectangle,
   enhanceScanPixels,
-  guideCropInSource,
+  fileUploadSlot,
   ID_CARD_ASPECT_RATIO,
+  IDENTITY_CAPTURE_BACKGROUND,
+  IDENTITY_CAPTURE_MAX_FILE_BYTES,
+  IDENTITY_CAPTURE_MAX_IMAGE_PIXELS,
+  IDENTITY_CAPTURE_OUTPUT_WIDTH,
+  IDENTITY_ONLY_DOCUMENT_SET_VERSION,
+  HIRING_DOCUMENT_SET_VERSION,
+  identityCaptureStateFromSlots,
+  identityCaptureUploadSlots,
+  identityDocumentPage,
+  identityDocumentAwaitsBack,
+  isIdentityDocumentSlot,
+  isQualificationCertificateSlot,
+  isSingleSidedIdentityCapture,
+  isWholeCardSlot,
+  isRegistrationCertificateSlot,
+  isPlausibleSocialSecurityNumber,
   isPlausibleTaxId,
+  isPlausibleTaxNumber,
+  nextIdentityCaptureSide,
   nextDocumentSlot,
-  nextSelectedPlanStep,
+  normalizeSocialSecurityNumber,
   normalizeTaxId,
-  normalizedIdCrop,
+  normalizeTaxNumber,
   parseDiscoveredScannerBootstrap,
   parseScannerBootstrap,
   PASSPORT_ASPECT_RATIO,
-  portraitCaptureLayout,
-  scannerDocumentsForVersion,
-  updateHoldState,
-} from './scanner-core.js?v=20261018-readable-glare-v39';
+  qualificationCertificateSlotNumber,
+  reconcileDiscoveredDocumentSetVersion,
+  registrationCertificateSlotNumber,
+  relayPageBackground,
+  relayPageLayout,
+  scannerDocumentsForSession,
+} from './scanner-core.js?v=20261130-scan-app-v36';
 import {
   cancelDocumentRecognition,
   disposeDocumentRecognizer,
   recognizeDocumentCanvas,
-} from './document-recognizer.js?v=20261016-resume-v35';
+} from './document-recognizer.js?v=20261130-scan-app-v36';
 import {
   callRelayWithRecovery,
   createPhoneSession,
@@ -35,39 +58,152 @@ import {
   disposePreparedCapture,
   importCaptureKey,
   importStaticPairingKey,
+  PLAIN_CAPTURE_TRANSPORT,
   prepareEncryptedCapture,
+  preparePlainCapture,
   RelayError,
   uploadChunksConcurrently,
   waitForStaticSession,
-} from './relay-client.js?v=20261016-resume-v35';
+} from './relay-client.js?v=20261130-scan-app-v36';
+
+import {
+  pickPhoneFiles,
+  preloadPhoneFileRenderer,
+  renderPhoneFile,
+} from './file-capture.js?v=20261130-scan-app-v36';
+import {
+  detectDocument,
+  quadAspect,
+  quadSize,
+} from './document-detector.js?v=20261130-scan-app-v36';
+import {
+  applyDocumentCornerOffsets,
+  createDocumentAutoCaptureState,
+  defaultDocumentGuideQuad,
+  documentQuadArea,
+  documentOutputSize,
+  documentQuadMatchesGuide,
+  documentQuadsAreConsistent,
+  moveDocumentQuadCorner,
+  namedDocumentQuad,
+  scaleDocumentQuad,
+  updateDocumentAutoCaptureState,
+} from './document-scanner-controller.js?v=20261130-scan-app-v36';
+
+// The QR code opens "/". A browser may still hold an older cached copy of
+// that page, which then loads this newer script (Firebase serves the current
+// file for every ?v= query). Such mixed versions would crash on missing
+// elements, so the page reloads itself once under a fresh URL. The secure
+// fragment is re-attached; bootstrap-hash.js already moved it into memory.
+// index.html carries an element named after its exact version.
+const PAGE_VERSION = '20261130-scan-app-v36';
+const FRESH_PAGE_PARAMETER = 'seite';
+if (!document.getElementById(`page-version-${PAGE_VERSION}`)) {
+  const parameters = new URLSearchParams(window.location.search);
+  if (parameters.get(FRESH_PAGE_PARAMETER) !== PAGE_VERSION) {
+    const fragment =
+      typeof window.__SN_SCANNER_BOOTSTRAP_HASH__ === 'string'
+        ? window.__SN_SCANNER_BOOTSTRAP_HASH__
+        : window.location.hash;
+    parameters.set(FRESH_PAGE_PARAMETER, PAGE_VERSION);
+    window.location.replace(
+      `${window.location.pathname}?${parameters.toString()}${fragment}`,
+    );
+  } else {
+    const loadingText = document.querySelector('#loading p');
+    if (loadingText) {
+      loadingText.textContent =
+        'Die Seite ist veraltet. Bitte den QR-Code erneut scannen.';
+    }
+  }
+  throw new Error('Veraltete Seitenversion.');
+}
 
 const MAX_FINALIZE_ATTEMPTS = 5;
-const LIVE_ANALYSIS_INTERVAL_MS = 145;
-const MAX_LIVE_ANALYSIS_EDGE = 480;
+const LIVE_ANALYSIS_INTERVAL_MS = 180;
+const MAX_LIVE_ANALYSIS_EDGE = 360;
+const FINAL_DOCUMENT_DETECTION_EDGE = 900;
+const DOCUMENT_MIN_AREA_SHARE = 0.025;
+// Cards keep the former floors: a smaller quad inside a card is its photo or
+// a printed box, not the card. Only paper (receipts, letters) may be small.
+const CARD_LIVE_MIN_AREA_SHARE = 0.08;
+const CARD_FINAL_MIN_AREA_SHARE = 0.06;
+const FINAL_DOCUMENT_MINIMUM_LIVE_AREA_RATIO = 0.8;
+const AUTO_CAPTURE_HOLD_MS = 1_200;
 const MAX_CAPTURE_LONG_EDGE = 2_000;
 const VIDEO_FALLBACK_MIN_LONG_EDGE = 640;
 const VIDEO_FALLBACK_MIN_SHORT_EDGE = 400;
 const VIDEO_FALLBACK_MIN_SHARPNESS = 12;
-const VIDEO_FALLBACK_OUTPUT_LONG_EDGE = 1_600;
 const CAPTURE_VIBRATION_PATTERN = [80, 40, 120];
 const RELAY_RECOVERY_DELAY_MS = 900;
-const UPLOAD_CONCURRENCY = 4;
+const UPLOAD_CONCURRENCY = 8;
 const TAX_ID_PAGE_WIDTH = 1_400;
 const TAX_ID_PAGE_HEIGHT = 1_980;
-const CAMERA_FRAME_INSTRUCTION = 'Ausweis vollständig in den Rahmen halten.';
+const CAMERA_FRAME_INSTRUCTION = 'Kamera ruhig über das Dokument halten.';
+const CARD_FRAME_INSTRUCTION = 'Kamera ruhig über die Karte halten.';
+const IDENTITY_FRAME_INSTRUCTION =
+  'Kamera ruhig über das Ausweisdokument halten.';
 const ID_CARD_BACK_FRAME_INSTRUCTION =
-  'Personalausweis – Rückseite: Bitte drehen und vollständig in den Rahmen halten.';
+  'Kamera ruhig über die Rückseite halten.';
+const GREEN_FRAME_STATUS = 'Dokument erkannt – ruhig halten.';
+const DEFAULT_VIEWPORT_CONTENT =
+  'width=device-width, initial-scale=1, shrink-to-fit=no, viewport-fit=cover';
+const CAMERA_VIEWPORT_CONTENT =
+  'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, shrink-to-fit=no, viewport-fit=cover';
 
 const elements = Object.fromEntries(
   [
     'app',
+    'viewport-meta',
     'loading',
+    'loading-hint',
     'dashboard',
     'dashboard-title',
     'document-list',
+    'wizard-progress',
+    'wizard-meter',
+    'wizard-instruction',
+    'wizard-methods',
+    'wizard-camera',
+    'wizard-file',
+    'wizard-file-sources',
+    'wizard-file-documents',
+    'wizard-file-media',
+    'wizard-tax-type',
+    'wizard-already-available',
+    'wizard-file-input',
+    'wizard-media-input',
+    'wizard-camera-input',
+    'wizard-selfie-input',
+    'wizard-back',
+    'wizard-next',
     'document-finish',
     'finish-session',
     'dashboard-status',
+    'identity',
+    'identity-title',
+    'identity-instruction',
+    'identity-previews',
+    'identity-front-zoom',
+    'identity-front-image',
+    'identity-front-placeholder',
+    'identity-front-caption',
+    'identity-back-figure',
+    'identity-back-zoom',
+    'identity-back-image',
+    'identity-back-placeholder',
+    'identity-zoom-hint',
+    'identity-methods',
+    'identity-scan',
+    'identity-upload',
+    'identity-no-back',
+    'identity-finish',
+    'identity-complete',
+    'identity-restart',
+    'identity-progress',
+    'identity-status',
+    'identity-camera-input',
+    'identity-file-input',
     'document-preview',
     'document-preview-title',
     'document-preview-back',
@@ -84,6 +220,7 @@ const elements = Object.fromEntries(
     'tax-id-type',
     'tax-id-photo',
     'tax-id-form',
+    'tax-id-input-label',
     'tax-id-input',
     'tax-id-error',
     'tax-id-submit',
@@ -92,12 +229,16 @@ const elements = Object.fromEntries(
     'camera',
     'rotate-phone',
     'id-guide',
+    'document-outline-shade',
+    'document-outline-polygon',
+    'document-corner-loupe',
     'countdown',
     'side-label',
     'camera-status',
     'start-camera',
     'back-to-dashboard',
     'torch-toggle',
+    'capture-document',
     'capture-processing',
     'capture-processing-image',
     'capture-processing-spinner',
@@ -106,6 +247,7 @@ const elements = Object.fromEntries(
     'capture-processing-retry',
     'review',
     'review-title',
+    'review-preview-open',
     'preview',
     'consent',
     'consent-label',
@@ -123,11 +265,18 @@ const elements = Object.fromEntries(
     document.getElementById(id),
   ]),
 );
+const documentCornerHandles = Array.from({ length: 4 }, (_value, index) =>
+  document.getElementById(`document-corner-${index}`),
+);
+const documentCornerBrackets = Array.from({ length: 4 }, (_value, index) =>
+  document.getElementById(`document-corner-bracket-${index}`),
+);
 
 let endpoint = '';
 let sessionId = '';
 let phoneSession = '';
 let encryptionKey = null;
+let payloadTransport = 'encrypted-v1';
 let sessionClaimed = false;
 let sessionClosed = false;
 let protocolVersion = '1';
@@ -135,24 +284,43 @@ let captureMode = 'identity-v1';
 let documentSetVersion = 2;
 let side = 'front';
 const completedSlots = new Set();
+const deferredDocumentIds = new Set();
+// Local-only choice: the applicant confirms that the CV already exists. It
+// must not create a placeholder slot or send any bytes to the laptop.
+const alreadyAvailableDocumentIds = new Set();
+// Ausweis pages transferred in this page session whose scan was clearly no
+// card; see identitySlotOptions.
+const singleSidedIdentitySlots = new Set();
 const completedCapturePreviews = new Map();
 const selectedDocumentIds = new Set();
 let selectionLocked = false;
+let wizardIndex = 0;
+let wizardFileSourcesOpen = false;
 let state = 'starting';
 let mediaStream = null;
 let mediaStreamRequest = null;
 let activeVideoTrack = null;
 let torchSupported = false;
 let torchEnabled = false;
+let torchDesired = false;
 let torchPending = false;
 let torchOperationId = 0;
+let torchTransitionPromise = null;
+let torchSuppressClicksUntil = 0;
 let cameraRequest = null;
 let cameraGeneration = 0;
 let analysisGeneration = 0;
 let analysisFrame = 0;
 let lastAnalysisAt = 0;
-let holdState = createHoldState();
-let lastPositionedBox = null;
+let documentDetectorWorker = null;
+let documentDetectorRequestId = 0;
+const documentDetectorRequests = new Map();
+let documentDetectionPending = false;
+let latestDocumentDetection = null;
+let documentAutoCaptureState = createDocumentAutoCaptureState();
+let documentCornerOffsets = createDocumentCornerOffsets();
+let documentCornerDrag = null;
+let automaticCapturePending = false;
 let acceptedCapture = null;
 let previewUrl = '';
 let retryPayload = null;
@@ -162,8 +330,10 @@ let expiryTimer = 0;
 let captureFeedbackTimer = 0;
 let orientationRefreshFrame = 0;
 let orientationResumeFrame = 0;
+let cameraViewportLocked = false;
 let cameraPresentationGeneration = 0;
 let cameraPresentationQueue = Promise.resolve(false);
+let cameraFullscreenRequest = null;
 let requestedCameraPresentation = 'natural';
 let documentOpenPending = false;
 let pageCacheSuspended = false;
@@ -171,12 +341,25 @@ let activeViewAnimation = null;
 let activeViewAnimationTarget = null;
 let previewReturnState = 'dashboard';
 let expandedPreviewFocusTarget = null;
+// Simplified set-5 flow: rendered pages stay only in memory until
+// "Abschließen" encrypts and uploads them.
+const identitySides = { front: null, back: null };
+let identitySingleSided = false;
+let loadingHintTimer = 0;
+const LOADING_HINT_DELAY_MS = 6_000;
+const identityPrepared = new Map();
 const SLOT_PROFILES = Object.freeze({
+  resume: {
+    title: 'Lebenslauf',
+    aspectRatio: 210 / 297,
+    captureOrientation: 'portrait',
+    instruction: 'Lebenslauf vollständig fotografieren.',
+  },
   front: {
     title: 'Vorderseite Personalausweis',
     aspectRatio: ID_CARD_ASPECT_RATIO,
     captureOrientation: 'landscape',
-    instruction: CAMERA_FRAME_INSTRUCTION,
+    instruction: CARD_FRAME_INSTRUCTION,
   },
   back: {
     title: 'Rückseite Personalausweis',
@@ -188,7 +371,7 @@ const SLOT_PROFILES = Object.freeze({
     title: 'Vorderseite Personalausweis',
     aspectRatio: ID_CARD_ASPECT_RATIO,
     captureOrientation: 'landscape',
-    instruction: CAMERA_FRAME_INSTRUCTION,
+    instruction: CARD_FRAME_INSTRUCTION,
   },
   'id-back': {
     title: 'Rückseite Personalausweis',
@@ -206,13 +389,19 @@ const SLOT_PROFILES = Object.freeze({
     title: 'Vorderseite Krankenkassenkarte',
     aspectRatio: ID_CARD_ASPECT_RATIO,
     captureOrientation: 'landscape',
-    instruction: CAMERA_FRAME_INSTRUCTION,
+    instruction: CARD_FRAME_INSTRUCTION,
   },
   'health-back': {
     title: 'Rückseite Krankenkassenkarte',
     aspectRatio: ID_CARD_ASPECT_RATIO,
     captureOrientation: 'landscape',
-    instruction: CAMERA_FRAME_INSTRUCTION,
+    instruction: CARD_FRAME_INSTRUCTION,
+  },
+  'passport-photo': {
+    title: 'Passbild',
+    aspectRatio: 35 / 45,
+    captureOrientation: 'portrait',
+    instruction: 'Gesicht vollständig und gut beleuchtet aufnehmen.',
   },
   'tax-id': {
     title: 'Steueridentifikationsnummer',
@@ -221,14 +410,183 @@ const SLOT_PROFILES = Object.freeze({
     instruction:
       'Nur den Bereich mit der Steueridentifikationsnummer fotografieren.',
   },
+  'police-certificate': {
+    title: 'Führungszeugnis',
+    aspectRatio: 210 / 297,
+    captureOrientation: 'portrait',
+    instruction: 'Führungszeugnis vollständig fotografieren.',
+  },
+  'bank-card': {
+    title: 'Bankkarte',
+    aspectRatio: ID_CARD_ASPECT_RATIO,
+    captureOrientation: 'landscape',
+    instruction: 'Kamera ruhig über die Vorderseite der Bankkarte halten.',
+  },
+  'registration-certificate': {
+    title: 'Meldebescheinigung',
+    aspectRatio: 210 / 297,
+    captureOrientation: 'portrait',
+    instruction: 'Meldebescheinigung vollständig fotografieren.',
+  },
+  'social-security-number': {
+    title: 'Sozialversicherungsnummer',
+    aspectRatio: 210 / 297,
+    captureOrientation: 'portrait',
+    instruction: 'Nachweis vollständig fotografieren.',
+  },
+  'tax-number': {
+    title: 'Steuernummer',
+    aspectRatio: 210 / 297,
+    captureOrientation: 'portrait',
+    instruction: 'Nachweis der Steuernummer vollständig fotografieren.',
+  },
+  'driving-license-front': {
+    title: 'Führerschein – Vorderseite',
+    aspectRatio: ID_CARD_ASPECT_RATIO,
+    captureOrientation: 'landscape',
+    instruction: CARD_FRAME_INSTRUCTION,
+  },
+  'driving-license-back': {
+    title: 'Führerschein – Rückseite',
+    aspectRatio: ID_CARD_ASPECT_RATIO,
+    captureOrientation: 'landscape',
+    instruction: ID_CARD_BACK_FRAME_INSTRUCTION,
+  },
+  // Set-10 full pages use the same adaptive scanner as cards; file upload
+  // remains available as an alternative.
+  'health-insurance-document': {
+    title: 'Nachweis der Krankenversicherung',
+    aspectRatio: 210 / 297,
+    captureOrientation: 'portrait',
+    instruction: 'Nachweis vollständig fotografieren.',
+  },
+  'bank-proof': {
+    title: 'Nachweis Online-Banking',
+    aspectRatio: 210 / 297,
+    captureOrientation: 'portrait',
+    instruction: 'Name und IBAN gut lesbar aufnehmen.',
+    // Phone screenshots are tall: keep their own shape on a portrait canvas.
+    sourceAspectRange: Object.freeze([0.4, 1]),
+  },
+  'qualification-certificate': {
+    title: 'Qualifikationsnachweis',
+    aspectRatio: 210 / 297,
+    captureOrientation: 'portrait',
+    instruction: 'Qualifikationsnachweis vollständig fotografieren.',
+  },
 });
 
+const NUMBER_ENTRY_PROFILES = Object.freeze({
+  'tax-id': Object.freeze({
+    title: 'Steueridentifikationsnummer',
+    buttonLabel: 'Steuer-ID eingeben',
+    label: '11-stellige Steueridentifikationsnummer',
+    inputMode: 'numeric',
+    maxLength: 18,
+    autocapitalize: 'none',
+    normalize: normalizeTaxId,
+    validate: isPlausibleTaxId,
+    display: taxIdDisplayValue,
+    error:
+      'Diese Steueridentifikationsnummer ist nicht gültig. Bitte prüfen Sie die 11 Ziffern.',
+    noteLines: Object.freeze([
+      'Vom Bewerber eingegeben und bestätigt.',
+      'Die amtliche Zuordnung erfolgt im ELStAM-Verfahren.',
+    ]),
+  }),
+  'social-security-number': Object.freeze({
+    title: 'Sozialversicherungsnummer',
+    buttonLabel: 'Nummer eingeben',
+    label: '12-stellige Sozialversicherungsnummer',
+    inputMode: 'text',
+    maxLength: 20,
+    autocapitalize: 'characters',
+    normalize: normalizeSocialSecurityNumber,
+    validate: isPlausibleSocialSecurityNumber,
+    display: socialSecurityNumberDisplayValue,
+    error:
+      'Bitte prüfen Sie die 12 Stellen: acht Ziffern, ein Buchstabe und drei Ziffern.',
+    noteLines: Object.freeze(['Vom Bewerber eingegeben und bestätigt.']),
+  }),
+  'tax-number': Object.freeze({
+    title: 'Steuernummer',
+    buttonLabel: 'Nummer eingeben',
+    label: 'Steuernummer laut Schreiben des Finanzamts',
+    inputMode: 'numeric',
+    maxLength: 24,
+    autocapitalize: 'none',
+    normalize: normalizeTaxNumber,
+    validate: isPlausibleTaxNumber,
+    display: (value) => value,
+    error:
+      'Bitte prüfen Sie die Steuernummer. Sie muss 10, 11 oder 13 Ziffern enthalten.',
+    noteLines: Object.freeze(['Vom Bewerber eingegeben und bestätigt.']),
+  }),
+});
+
+function numberEntryProfile(slot = side) {
+  return NUMBER_ENTRY_PROFILES[slot] || null;
+}
+
+// Every camera document except the pass photo uses adaptive corner detection.
+function profileForSlot(slot) {
+  const profile = baseProfileForSlot(slot);
+  return {
+    ...profile,
+    autoScan: slot !== 'passport-photo',
+    // The adaptive corner detector proves that all four edges are visible;
+    // the former fixed-card crop and its duplicate whole-card gate are gone.
+    wholeCard: false,
+  };
+}
+
+function baseProfileForSlot(slot) {
+  if (isIdentityDocumentSlot(slot)) {
+    const page = identityDocumentPage(slot);
+    const documentTitle =
+      page.document === 1
+        ? 'Ausweis'
+        : `Ausweis – Zusatzdokument ${page.document - 1}`;
+    const title =
+      page.document === 1
+        ? page.back
+          ? 'Ausweis – Rückseite'
+          : 'Ausweis – Vorderseite oder Datenseite'
+        : page.back
+          ? `${documentTitle} (Rückseite)`
+          : documentTitle;
+    return {
+      title,
+      aspectRatio: ID_CARD_ASPECT_RATIO,
+      captureOrientation: 'landscape',
+      instruction: page.back
+        ? ID_CARD_BACK_FRAME_INSTRUCTION
+        : IDENTITY_FRAME_INSTRUCTION,
+    };
+  }
+  if (isRegistrationCertificateSlot(slot)) {
+    const number = registrationCertificateSlotNumber(slot);
+    return {
+      ...SLOT_PROFILES['registration-certificate'],
+      title: `Meldebescheinigung ${number}`,
+    };
+  }
+  if (isQualificationCertificateSlot(slot)) {
+    const number = qualificationCertificateSlotNumber(slot);
+    return {
+      ...SLOT_PROFILES['qualification-certificate'],
+      title: `Qualifikationsnachweis ${number}`,
+    };
+  }
+  return SLOT_PROFILES[slot] || SLOT_PROFILES.front;
+}
+
 function availableDocuments() {
-  return scannerDocumentsForVersion(documentSetVersion);
+  return scannerDocumentsForSession(documentSetVersion, completedSlots);
 }
 
 function activeProfile() {
-  return SLOT_PROFILES[side] || SLOT_PROFILES.front;
+  return profileForSlot(side);
 }
 
 function sideTitle() {
@@ -236,9 +594,15 @@ function sideTitle() {
 }
 
 function applyProfileVisuals() {
-  const passport = activeProfile().aspectRatio === PASSPORT_ASPECT_RATIO;
+  const profile = activeProfile();
+  const passport = profile.aspectRatio === PASSPORT_ASPECT_RATIO;
   const taxId = side === 'tax-id';
-  elements.idGuide.classList.toggle('is-passport', passport);
+  elements.cameraStage.classList.toggle(
+    'is-document-scanner',
+    profile.autoScan,
+  );
+  elements.captureDocument.hidden = !profile.autoScan;
+  if (!profile.autoScan) clearDocumentOutline();
   elements.preview.parentElement.classList.toggle('is-passport', passport);
   elements.preview.parentElement.classList.toggle('is-tax-id', taxId);
   elements.sideLabel.textContent = sideTitle();
@@ -254,8 +618,351 @@ function setGuide(valid) {
   window.clearTimeout(captureFeedbackTimer);
   captureFeedbackTimer = 0;
   elements.idGuide.classList.remove('is-capture');
-  elements.idGuide.classList.toggle('is-green', valid);
-  elements.idGuide.classList.toggle('is-red', !valid);
+  elements.idGuide.classList.toggle('is-ready', valid);
+}
+
+function createDocumentCornerOffsets() {
+  return Array.from({ length: 4 }, () => ({ x: 0, y: 0 }));
+}
+
+function resetDocumentCornerAdjustment() {
+  try {
+    documentCornerDrag?.target?.releasePointerCapture?.(
+      documentCornerDrag.pointerId,
+    );
+  } catch {
+    // The pointer may already have ended while the camera was closing.
+  }
+  documentCornerDrag = null;
+  documentCornerOffsets = createDocumentCornerOffsets();
+  elements.idGuide.classList.remove('is-adjusting');
+  elements.documentCornerLoupe.hidden = true;
+}
+
+function clearDocumentOutline() {
+  elements.idGuide.hidden = true;
+  elements.idGuide.classList.remove(
+    'is-guide',
+    'is-stable',
+    'is-ready',
+    'is-capture',
+    'is-adjusting',
+  );
+  elements.documentOutlineShade.removeAttribute('d');
+  elements.documentOutlinePolygon.removeAttribute('points');
+  for (const bracket of documentCornerBrackets) {
+    bracket.removeAttribute('d');
+  }
+  for (const handle of documentCornerHandles) {
+    handle.removeAttribute('transform');
+  }
+  elements.documentCornerLoupe.hidden = true;
+}
+
+function currentDocumentGuideDetection(
+  frameWidth = elements.camera.videoWidth,
+  frameHeight = elements.camera.videoHeight,
+) {
+  if (
+    !activeProfile().autoScan ||
+    !Number.isFinite(frameWidth) ||
+    !Number.isFinite(frameHeight) ||
+    frameWidth <= 0 ||
+    frameHeight <= 0
+  ) {
+    return null;
+  }
+  const aspect = activeProfile().aspectRatio;
+  const corners = defaultDocumentGuideQuad(frameWidth, frameHeight, aspect);
+  return {
+    corners,
+    rawCorners: corners.map((point) => ({ ...point })),
+    aspect,
+    confidence: 1,
+    cornerOffsets: createDocumentCornerOffsets(),
+    frameWidth,
+    frameHeight,
+    capturedAt: performance.now(),
+    guideFallback: true,
+  };
+}
+
+function renderDefaultDocumentGuide() {
+  const guide = currentDocumentGuideDetection();
+  if (!guide) {
+    clearDocumentOutline();
+    return;
+  }
+  renderDocumentOutline(guide, 0, false, { guide: true });
+}
+
+function pointToward(from, to, distance) {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const length = Math.hypot(dx, dy);
+  if (!length) return { ...from };
+  const scale = Math.min(distance, length * 0.3) / length;
+  return {
+    x: from.x + dx * scale,
+    y: from.y + dy * scale,
+  };
+}
+
+function renderDocumentCornerLoupe(event, detection) {
+  const canvas = elements.documentCornerLoupe;
+  const video = elements.camera;
+  if (
+    !detection?.corners ||
+    !video.videoWidth ||
+    !video.videoHeight ||
+    typeof canvas.getContext !== 'function'
+  ) {
+    canvas.hidden = true;
+    return;
+  }
+  const framePoint = documentFramePointFromPointer(event, detection);
+  const context = canvas.getContext('2d');
+  if (!framePoint || !context) {
+    canvas.hidden = true;
+    return;
+  }
+
+  const sourceX = (framePoint.x / detection.frameWidth) * video.videoWidth;
+  const sourceY = (framePoint.y / detection.frameHeight) * video.videoHeight;
+  const sourceSize = Math.max(
+    72,
+    Math.min(160, Math.min(video.videoWidth, video.videoHeight) * 0.11),
+  );
+  const sourceLeft = Math.max(
+    0,
+    Math.min(video.videoWidth - sourceSize, sourceX - sourceSize / 2),
+  );
+  const sourceTop = Math.max(
+    0,
+    Math.min(video.videoHeight - sourceSize, sourceY - sourceSize / 2),
+  );
+  const width = canvas.width;
+  const height = canvas.height;
+
+  context.clearRect(0, 0, width, height);
+  context.save();
+  context.beginPath();
+  context.arc(width / 2, height / 2, width / 2 - 4, 0, Math.PI * 2);
+  context.clip();
+  context.drawImage(
+    video,
+    sourceLeft,
+    sourceTop,
+    sourceSize,
+    sourceSize,
+    0,
+    0,
+    width,
+    height,
+  );
+  context.strokeStyle = 'rgba(112, 228, 240, 0.98)';
+  context.lineWidth = 3;
+  context.beginPath();
+  context.moveTo(width / 2, 18);
+  context.lineTo(width / 2, height - 18);
+  context.moveTo(18, height / 2);
+  context.lineTo(width - 18, height / 2);
+  context.stroke();
+  context.restore();
+
+  const stageRect = elements.cameraStage.getBoundingClientRect();
+  const displaySize = 144;
+  const pointerX = event.clientX - stageRect.left;
+  const pointerY = event.clientY - stageRect.top;
+  const preferredTop = pointerY - displaySize - 68;
+  const top = Math.max(
+    12,
+    Math.min(
+      stageRect.height - displaySize - 12,
+      preferredTop >= 12 ? preferredTop : pointerY + 68,
+    ),
+  );
+  const left = Math.max(
+    12,
+    Math.min(stageRect.width - displaySize - 12, pointerX - displaySize / 2),
+  );
+  canvas.style.left = `${left}px`;
+  canvas.style.top = `${top}px`;
+  canvas.hidden = false;
+}
+
+function renderDocumentOutline(
+  detection,
+  progress = 0,
+  ready = false,
+  { guide = false } = {},
+) {
+  if (!detection?.corners || !activeProfile().autoScan) {
+    clearDocumentOutline();
+    return;
+  }
+  const stageRect = elements.cameraStage.getBoundingClientRect();
+  if (!stageRect.width || !stageRect.height) {
+    clearDocumentOutline();
+    return;
+  }
+  const cameraView = containViewRect(
+    elements.camera.videoWidth,
+    elements.camera.videoHeight,
+    stageRect.width,
+    stageRect.height,
+  );
+  const points = detection.corners.map(({ x, y }) => ({
+    x: cameraView.x + (x / detection.frameWidth) * cameraView.width,
+    y: cameraView.y + (y / detection.frameHeight) * cameraView.height,
+  }));
+  elements.idGuide.setAttribute(
+    'viewBox',
+    `0 0 ${stageRect.width} ${stageRect.height}`,
+  );
+  elements.documentOutlineShade.setAttribute(
+    'd',
+    `M 0 0 H ${stageRect.width} V ${stageRect.height} H 0 Z M ${points
+      .map(({ x, y }) => `${x} ${y}`)
+      .join(' L ')} Z`,
+  );
+  elements.documentOutlinePolygon.setAttribute(
+    'points',
+    points.map(({ x, y }) => `${x},${y}`).join(' '),
+  );
+  points.forEach((point, index) => {
+    const previous = points[(index + points.length - 1) % points.length];
+    const next = points[(index + 1) % points.length];
+    const towardPrevious = pointToward(point, previous, 34);
+    const towardNext = pointToward(point, next, 34);
+    documentCornerBrackets[index].setAttribute(
+      'd',
+      `M ${towardPrevious.x} ${towardPrevious.y} L ${point.x} ${point.y} L ${towardNext.x} ${towardNext.y}`,
+    );
+    documentCornerHandles[index].setAttribute(
+      'transform',
+      `translate(${point.x} ${point.y})`,
+    );
+  });
+  elements.idGuide.hidden = false;
+  elements.idGuide.classList.toggle('is-guide', guide);
+  elements.idGuide.classList.toggle(
+    'is-stable',
+    !guide && progress > 0 && !ready,
+  );
+  elements.idGuide.classList.toggle('is-ready', !guide && ready);
+}
+
+function documentFramePointFromPointer(event, detection) {
+  const stageRect = elements.cameraStage.getBoundingClientRect();
+  if (!stageRect.width || !stageRect.height) return null;
+  const cameraView = containViewRect(
+    elements.camera.videoWidth,
+    elements.camera.videoHeight,
+    stageRect.width,
+    stageRect.height,
+  );
+  if (!cameraView.width || !cameraView.height) return null;
+  return {
+    x:
+      ((event.clientX - stageRect.left - cameraView.x) / cameraView.width) *
+      detection.frameWidth,
+    y:
+      ((event.clientY - stageRect.top - cameraView.y) / cameraView.height) *
+      detection.frameHeight,
+  };
+}
+
+function beginDocumentCornerDrag(event) {
+  if (
+    state !== 'scanning' ||
+    busy ||
+    automaticCapturePending ||
+    !latestDocumentDetection?.rawCorners
+  ) {
+    return;
+  }
+  const handle = event.target?.closest?.('[data-document-corner]');
+  const cornerIndex = Number(handle?.dataset?.documentCorner);
+  if (!Number.isInteger(cornerIndex) || cornerIndex < 0 || cornerIndex > 3) {
+    return;
+  }
+  event.preventDefault();
+  handle.setPointerCapture?.(event.pointerId);
+  documentCornerDrag = {
+    cornerIndex,
+    pointerId: event.pointerId,
+    target: handle,
+  };
+  documentAutoCaptureState = createDocumentAutoCaptureState();
+  elements.idGuide.classList.remove('is-stable', 'is-ready');
+  elements.idGuide.classList.add('is-adjusting');
+  renderDocumentCornerLoupe(event, latestDocumentDetection);
+}
+
+function moveDocumentCornerDrag(event) {
+  if (!documentCornerDrag || event.pointerId !== documentCornerDrag.pointerId) {
+    return;
+  }
+  const detection = latestDocumentDetection;
+  if (!detection?.rawCorners) return;
+  event.preventDefault();
+  const point = documentFramePointFromPointer(event, detection);
+  if (!point) return;
+  const corners = moveDocumentQuadCorner(
+    detection.corners,
+    documentCornerDrag.cornerIndex,
+    point,
+    detection.frameWidth,
+    detection.frameHeight,
+  );
+  const corner = corners[documentCornerDrag.cornerIndex];
+  const rawCorner = detection.rawCorners[documentCornerDrag.cornerIndex];
+  documentCornerOffsets[documentCornerDrag.cornerIndex] = {
+    x: (corner.x - rawCorner.x) / detection.frameWidth,
+    y: (corner.y - rawCorner.y) / detection.frameHeight,
+  };
+  latestDocumentDetection = {
+    ...detection,
+    corners,
+    aspect: quadAspect(corners, detection.frameWidth, detection.frameHeight),
+    cornerOffsets: documentCornerOffsets.map((offset) => ({ ...offset })),
+    capturedAt: performance.now(),
+    manuallyAdjusted: true,
+  };
+  renderDocumentOutline(latestDocumentDetection, 0, false);
+  elements.idGuide.classList.add('is-adjusting');
+  renderDocumentCornerLoupe(event, latestDocumentDetection);
+}
+
+function finishDocumentCornerDrag(event) {
+  if (!documentCornerDrag || event.pointerId !== documentCornerDrag.pointerId) {
+    return;
+  }
+  event.preventDefault();
+  try {
+    documentCornerDrag.target.releasePointerCapture?.(event.pointerId);
+  } catch {
+    // Pointer capture is already gone.
+  }
+  elements.documentCornerLoupe.hidden = true;
+  documentCornerDrag = null;
+  elements.idGuide.classList.remove('is-adjusting');
+  const detection = latestDocumentDetection;
+  if (!detection?.corners) return;
+  const observedAt = performance.now();
+  documentAutoCaptureState = updateDocumentAutoCaptureState(
+    createDocumentAutoCaptureState(),
+    {
+      corners: detection.corners,
+      confidence: Math.max(0.5, Number(detection.confidence) || 0),
+    },
+    observedAt,
+    { width: detection.frameWidth, height: detection.frameHeight },
+    { holdMs: AUTO_CAPTURE_HOLD_MS },
+  );
+  latestDocumentDetection = { ...detection, capturedAt: observedAt };
+  renderDocumentOutline(latestDocumentDetection, 0, false);
 }
 
 function documentRecognitionMessage(result) {
@@ -271,12 +978,77 @@ function documentRecognitionMessage(result) {
   return 'Dokumenttyp nicht eindeutig erkannt. Bitte vollständig und lesbar ausrichten.';
 }
 
-function phoneViewportIsLandscape() {
+function phoneViewportMetrics() {
   const viewport = window.visualViewport;
   const width = Number(viewport?.width) || Number(globalThis.innerWidth) || 0;
   const height =
     Number(viewport?.height) || Number(globalThis.innerHeight) || 0;
-  return width > height;
+  return {
+    width: Math.max(1, width),
+    height: Math.max(1, height),
+  };
+}
+
+function phoneViewportIsLandscape(metrics = phoneViewportMetrics()) {
+  return metrics.width > metrics.height;
+}
+
+function syncCameraViewport() {
+  const metrics = phoneViewportMetrics();
+  const { width, height } = metrics;
+  elements.cameraStage.style.setProperty(
+    '--camera-viewport-width',
+    `${width}px`,
+  );
+  elements.cameraStage.style.setProperty(
+    '--camera-viewport-height',
+    `${height}px`,
+  );
+  if (elements.camera.videoWidth && elements.camera.videoHeight) {
+    const cameraView = containViewRect(
+      elements.camera.videoWidth,
+      elements.camera.videoHeight,
+      width,
+      height,
+    );
+    elements.cameraStage.style.setProperty(
+      '--camera-content-width',
+      `${cameraView.width}px`,
+    );
+    elements.cameraStage.style.setProperty(
+      '--camera-content-height',
+      `${cameraView.height}px`,
+    );
+  } else {
+    elements.cameraStage.style.removeProperty('--camera-content-width');
+    elements.cameraStage.style.removeProperty('--camera-content-height');
+  }
+  const landscape = phoneViewportIsLandscape(metrics);
+  elements.cameraStage.classList.toggle('is-landscape', landscape);
+  elements.cameraStage.classList.toggle(
+    'is-compact-landscape',
+    landscape && height <= 620,
+  );
+  return landscape;
+}
+
+function setCameraViewportMode(enabled) {
+  const nextLocked = Boolean(enabled);
+  if (cameraViewportLocked !== nextLocked) {
+    cameraViewportLocked = nextLocked;
+    elements.viewportMeta.setAttribute(
+      'content',
+      nextLocked ? CAMERA_VIEWPORT_CONTENT : DEFAULT_VIEWPORT_CONTENT,
+    );
+  }
+  elements.cameraStage.classList.toggle('is-viewport-locked', nextLocked);
+  if (!nextLocked) return;
+  syncCameraViewport();
+  try {
+    window.scrollTo?.(0, 0);
+  } catch {
+    // Some embedded browsers expose scrollTo but reject it in fullscreen.
+  }
 }
 
 function clearLandscapeRequirement() {
@@ -285,25 +1057,16 @@ function clearLandscapeRequirement() {
 }
 
 function updatePhoneOrientation() {
-  const needsLandscape =
-    !elements.cameraStage.hidden &&
-    state === 'scanning' &&
-    !phoneViewportIsLandscape();
-  elements.cameraStage.classList.toggle('needs-landscape', needsLandscape);
-  elements.rotatePhone.hidden = !needsLandscape;
-  if (!needsLandscape) return true;
-
-  stopAnalysis({ cancelRecognition: false });
-  holdState = createHoldState();
-  lastPositionedBox = null;
-  lastAnalysisAt = 0;
-  setGuide(false);
-  elements.countdown.textContent = '';
-  setCameraMessage(activeProfile().instruction, 'Handy waagerecht drehen.');
-  return false;
+  syncCameraViewport();
+  clearLandscapeRequirement();
+  return true;
 }
 
 function schedulePhoneOrientationRefresh() {
+  // Old iPhones can update the visual viewport before their media queries.
+  // Resize the fixed camera surface immediately, then restart analysis after
+  // two painted frames once the rotated video dimensions have settled.
+  syncCameraViewport();
   cancelAnimationFrame(orientationRefreshFrame);
   orientationRefreshFrame = requestAnimationFrame(() => {
     orientationRefreshFrame = requestAnimationFrame(() => {
@@ -316,8 +1079,6 @@ function schedulePhoneOrientationRefresh() {
         return;
       }
       stopAnalysis({ cancelRecognition: false });
-      holdState = createHoldState();
-      lastPositionedBox = null;
       lastAnalysisAt = 0;
       setGuide(false);
       resumeAnalysisWhenCameraReady();
@@ -382,14 +1143,37 @@ async function leaveFullscreenForPortraitFallback(generation) {
   }
 }
 
+function requestCameraFullscreen() {
+  if (document.fullscreenElement) return Promise.resolve(true);
+  if (cameraFullscreenRequest) return cameraFullscreenRequest;
+  const root = document.documentElement;
+  if (typeof root?.requestFullscreen !== 'function')
+    return Promise.resolve(false);
+  try {
+    cameraFullscreenRequest = Promise.resolve(
+      root.requestFullscreen({
+        navigationUI: 'hide',
+      }),
+    )
+      .then(() => true)
+      .catch(() => false)
+      .finally(() => {
+        cameraFullscreenRequest = null;
+      });
+  } catch {
+    cameraFullscreenRequest = null;
+    return Promise.resolve(false);
+  }
+  return cameraFullscreenRequest;
+}
+
 function queueCameraPresentation(mode) {
   const generation = ++cameraPresentationGeneration;
   requestedCameraPresentation = mode;
   elements.app.classList.toggle('needs-portrait', mode === 'portrait');
 
-  // Release the old landscape lock immediately. The queued call below repeats
-  // the unlock after every older pending request, so no late promise can put a
-  // result screen back into landscape.
+  // Release any orientation lock left by an older scanner presentation. The
+  // queued call repeats the unlock after pending requests have settled.
   if (mode !== 'landscape') unlockScreenOrientation();
 
   const operation = cameraPresentationQueue
@@ -401,18 +1185,9 @@ function queueCameraPresentation(mode) {
         return true;
       }
       if (mode === 'landscape') {
-        try {
-          if (
-            !document.fullscreenElement &&
-            typeof document.documentElement?.requestFullscreen === 'function'
-          ) {
-            await document.documentElement.requestFullscreen({
-              navigationUI: 'hide',
-            });
-          }
-        } catch {
-          // Fullscreen is best effort; the physical landscape gate remains.
-        }
+        // Best effort only. Safari versions without element fullscreen still
+        // get the physical landscape gate and the visual-viewport layout.
+        await requestCameraFullscreen();
         if (!cameraPresentationIsCurrent(generation, mode)) return false;
       }
 
@@ -436,16 +1211,13 @@ function queueCameraPresentation(mode) {
   return operation;
 }
 
-function requestLandscapeCameraPresentation() {
-  if (sessionClosed || !selectionLocked) return Promise.resolve(false);
-  return queueCameraPresentation('landscape');
-}
-
 function requestPortraitPostCapturePresentation() {
-  return queueCameraPresentation('portrait');
+  setCameraViewportMode(false);
+  return requestNaturalPresentation();
 }
 
 function requestNaturalPresentation() {
+  setCameraViewportMode(false);
   return queueCameraPresentation('natural');
 }
 
@@ -540,67 +1312,186 @@ function triggerCaptureFeedback() {
 
 function updateTorchUi() {
   const visible = torchSupported && Boolean(activeVideoTrack);
+  // The camera driver can need about a second. Reflect the user's requested
+  // state immediately and only roll back if the driver rejects it.
+  const displayedEnabled = torchPending ? torchDesired : torchEnabled;
   elements.torchToggle.hidden = !visible;
-  elements.torchToggle.classList.toggle('is-on', visible && torchEnabled);
+  elements.torchToggle.classList.toggle('is-on', visible && displayedEnabled);
   elements.torchToggle.classList.toggle('is-pending', visible && torchPending);
-  elements.torchToggle.disabled = visible && torchPending;
+  // Keep the control responsive while the camera driver switches. A second
+  // tap updates torchDesired and is applied immediately after the active
+  // transition instead of being ignored by a disabled button.
+  elements.torchToggle.disabled = false;
   elements.torchToggle.setAttribute(
     'aria-pressed',
-    String(visible && torchEnabled),
+    String(visible && displayedEnabled),
   );
   if (visible && torchPending) {
     elements.torchToggle.setAttribute('aria-busy', 'true');
   } else {
     elements.torchToggle.removeAttribute('aria-busy');
   }
-  elements.torchToggle.textContent = torchEnabled ? 'Licht aus' : 'Licht an';
+  const label = displayedEnabled ? 'Licht aus' : 'Licht an';
+  elements.torchToggle.textContent = label;
+  if (visible && torchPending) {
+    elements.torchToggle.setAttribute(
+      'aria-label',
+      torchDesired ? 'Licht wird eingeschaltet' : 'Licht wird ausgeschaltet',
+    );
+  } else {
+    elements.torchToggle.removeAttribute('aria-label');
+  }
 }
 
-async function setTorch(enabled) {
-  if (!activeVideoTrack || !torchSupported || torchPending) return false;
-  const track = activeVideoTrack;
-  const previous = torchEnabled;
-  const requested = Boolean(enabled);
-  const operationId = ++torchOperationId;
-  torchEnabled = requested;
+function waitForTorchUiPaint() {
+  // Some mobile camera drivers block the browser while applyConstraints()
+  // switches the lamp. Give the browser one real rendering opportunity first
+  // so the requested yellow state is already visible during that delay.
+  return new Promise((resolve) => {
+    let settled = false;
+    let fallbackTimer = 0;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(fallbackTimer);
+      resolve();
+    };
+    fallbackTimer = window.setTimeout(finish, 80);
+    try {
+      requestAnimationFrame(() => window.setTimeout(finish, 0));
+    } catch {
+      // The fallback timer still yields the current event task.
+    }
+  });
+}
+
+function readTorchSetting(track) {
+  try {
+    const setting = track?.getSettings?.()?.torch;
+    return typeof setting === 'boolean' ? setting : null;
+  } catch {
+    return null;
+  }
+}
+
+function torchOperationIsCurrent(track, operationId) {
+  return operationId === torchOperationId && activeVideoTrack === track;
+}
+
+async function confirmedTorchSetting(track, requested, operationId) {
+  let observed = readTorchSetting(track);
+  // Older Android browsers expose the torch capability but omit it from
+  // getSettings(). In that case applyConstraints resolving is the strongest
+  // confirmation available.
+  if (observed === null) return requested;
+  for (let attempt = 0; attempt < 7 && observed !== requested; attempt += 1) {
+    await new Promise((resolve) => window.setTimeout(resolve, 35));
+    if (!torchOperationIsCurrent(track, operationId)) return null;
+    observed = readTorchSetting(track);
+    if (observed === null) return requested;
+  }
+  return observed;
+}
+
+function switchTorchOff(track) {
+  void track
+    ?.applyConstraints?.({ advanced: [{ torch: false }] })
+    .catch(() => {});
+}
+
+async function runTorchTransitions(track, operationId) {
+  let succeeded = true;
   torchPending = true;
   updateTorchUi();
   try {
-    await track.applyConstraints({
-      advanced: [{ torch: requested }],
-    });
-    if (operationId !== torchOperationId || activeVideoTrack !== track) {
-      return false;
+    while (
+      torchOperationIsCurrent(track, operationId) &&
+      torchSupported &&
+      torchEnabled !== torchDesired
+    ) {
+      await waitForTorchUiPaint();
+      if (!torchOperationIsCurrent(track, operationId)) return false;
+      if (torchEnabled === torchDesired) break;
+      const requested = torchDesired;
+      await track.applyConstraints({ advanced: [{ torch: requested }] });
+      if (!torchOperationIsCurrent(track, operationId)) {
+        switchTorchOff(track);
+        return false;
+      }
+      const confirmed = await confirmedTorchSetting(
+        track,
+        requested,
+        operationId,
+      );
+      if (!torchOperationIsCurrent(track, operationId) || confirmed === null) {
+        switchTorchOff(track);
+        return false;
+      }
+      // The visible state changes only after the camera reports the new torch
+      // setting. This keeps "Licht an/aus" aligned with the real lamp.
+      torchEnabled = confirmed;
+      updateTorchUi();
+      if (confirmed !== requested) {
+        torchDesired = confirmed;
+        succeeded = false;
+        break;
+      }
     }
-    torchPending = false;
-    updateTorchUi();
-    return true;
   } catch (error) {
-    if (operationId !== torchOperationId || activeVideoTrack !== track) {
+    if (!torchOperationIsCurrent(track, operationId)) {
+      switchTorchOff(track);
       return false;
     }
-    torchEnabled = previous;
-    torchPending = false;
+    const observed = readTorchSetting(track);
+    if (observed !== null) torchEnabled = observed;
+    torchDesired = torchEnabled;
+    succeeded = false;
     if (
       error?.name === 'NotSupportedError' ||
       error?.name === 'OverconstrainedError'
     ) {
       torchSupported = false;
     }
-    updateTorchUi();
-    return false;
+  } finally {
+    if (torchOperationIsCurrent(track, operationId)) {
+      torchPending = false;
+      torchTransitionPromise = null;
+      updateTorchUi();
+    }
   }
+  return succeeded;
+}
+
+async function setTorch(enabled) {
+  if (!activeVideoTrack || !torchSupported) return false;
+  const track = activeVideoTrack;
+  const requested = Boolean(enabled);
+  torchDesired = requested;
+  if (!torchPending && torchEnabled === requested) {
+    updateTorchUi();
+    return true;
+  }
+  if (!torchTransitionPromise) {
+    const operationId = ++torchOperationId;
+    torchTransitionPromise = runTorchTransitions(track, operationId);
+  } else {
+    updateTorchUi();
+  }
+  await torchTransitionPromise;
+  return activeVideoTrack === track && torchEnabled === requested;
 }
 
 function resetTorchState() {
+  const track = activeVideoTrack;
   torchOperationId += 1;
+  torchSuppressClicksUntil = 0;
   torchPending = false;
-  if (activeVideoTrack && torchEnabled) {
-    void activeVideoTrack
-      .applyConstraints({ advanced: [{ torch: false }] })
-      .catch(() => {});
+  torchTransitionPromise = null;
+  if (track && (torchEnabled || torchDesired)) {
+    switchTorchOff(track);
   }
   torchEnabled = false;
+  torchDesired = false;
   torchSupported = false;
   activeVideoTrack = null;
   updateTorchUi();
@@ -610,6 +1501,11 @@ function stopAnalysis({ cancelRecognition = true } = {}) {
   analysisGeneration += 1;
   cancelAnimationFrame(analysisFrame);
   analysisFrame = 0;
+  latestDocumentDetection = null;
+  documentAutoCaptureState = createDocumentAutoCaptureState();
+  resetDocumentCornerAdjustment();
+  automaticCapturePending = false;
+  clearDocumentOutline();
   elements.countdown.textContent = '';
   if (cancelRecognition) void cancelDocumentRecognition();
 }
@@ -673,6 +1569,7 @@ function clearCaptureProcessing() {
 
 function clearAcceptedCapture() {
   if (acceptedCapture?.bytes) acceptedCapture.bytes.fill(0);
+  acceptedCapture?.pdfBytes?.fill(0);
   acceptedCapture = null;
   clearPreview();
   elements.consent.checked = false;
@@ -715,8 +1612,10 @@ function rememberCompletedCapturePreview(slot) {
 }
 
 function hasCompletedDocumentPreview(documentDefinition) {
-  return documentDefinition.slots.every((slot) =>
-    completedCapturePreviews.has(slot),
+  const slots = documentSlotsForDefinition(documentDefinition, completedSlots);
+  return (
+    slots.length > 0 &&
+    slots.every((slot) => completedCapturePreviews.has(slot))
   );
 }
 
@@ -764,16 +1663,22 @@ function disposeSensitiveState({ clearResume = true } = {}) {
   clearTimeout(expiryTimer);
   expiryTimer = 0;
   stopCamera();
+  setCameraViewportMode(false);
   clearAcceptedCapture();
   clearCaptureProcessing();
   clearRetryPayload();
   clearCompletedCapturePreviews();
+  clearIdentityCapture();
   encryptionKey = null;
+  payloadTransport = 'encrypted-v1';
   phoneSession = '';
   sessionId = '';
   endpoint = '';
   pendingConfirm = false;
   completedSlots.clear();
+  deferredDocumentIds.clear();
+  alreadyAvailableDocumentIds.clear();
+  singleSidedIdentitySlots.clear();
   selectedDocumentIds.clear();
   selectionLocked = false;
   clearTaxIdEntry();
@@ -781,6 +1686,7 @@ function disposeSensitiveState({ clearResume = true } = {}) {
   elements.analysisCanvas.height = 0;
   elements.captureCanvas.width = 0;
   elements.captureCanvas.height = 0;
+  disposeDocumentDetector();
   void disposeDocumentRecognizer();
   if (clearResume) clearScannerResumeCapsule();
 }
@@ -788,8 +1694,10 @@ function disposeSensitiveState({ clearResume = true } = {}) {
 function fail(message) {
   if (!sessionClosed) disposeSensitiveState();
   state = 'fatal';
+  setCameraViewportMode(false);
   elements.loading.hidden = true;
   elements.dashboard.hidden = true;
+  elements.identity.hidden = true;
   elements.cameraStage.hidden = true;
   elements.captureProcessing.hidden = true;
   elements.review.hidden = true;
@@ -894,12 +1802,16 @@ async function requestCamera() {
         navigator.mediaDevices.getSupportedConstraints?.() ?? {};
       const videoConstraints = {
         facingMode: { ideal: 'environment' },
-        width: { ideal: innerHeight >= innerWidth ? 2_160 : 3_840 },
-        height: { ideal: innerHeight >= innerWidth ? 3_840 : 2_160 },
+        // Full HD contains enough detail for the 2,000 px scan output and
+        // keeps older phones from decoding a 4K preview while detecting edges.
+        width: { ideal: 1_920, max: 1_920 },
         frameRate: { ideal: 30 },
       };
       if (supportedConstraints.resizeMode) {
         videoConstraints.resizeMode = { ideal: 'none' };
+      }
+      if (supportedConstraints.zoom) {
+        videoConstraints.zoom = { ideal: 1 };
       }
       stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
@@ -915,6 +1827,19 @@ async function requestCamera() {
       }
       const track = stream.getVideoTracks()[0];
       const capabilities = track?.getCapabilities?.();
+      const zoom = capabilities?.zoom;
+      if (
+        Number.isFinite(zoom?.min) &&
+        Number.isFinite(zoom?.max) &&
+        zoom.min <= 1 &&
+        zoom.max >= 1
+      ) {
+        try {
+          await track.applyConstraints({ advanced: [{ zoom: 1 }] });
+        } catch {
+          // Browsers that expose but reject zoom keep their native 1x view.
+        }
+      }
       if (capabilities?.focusMode?.includes?.('continuous')) {
         try {
           await track.applyConstraints({
@@ -936,10 +1861,12 @@ async function requestCamera() {
       mediaStreamRequest = request;
       activeVideoTrack = track;
       torchSupported = capabilities?.torch === true;
-      torchEnabled = false;
+      torchEnabled = readTorchSetting(track) ?? false;
+      torchDesired = torchEnabled;
       updateTorchUi();
       elements.camera.srcObject = stream;
       await waitForVideoMetadata(elements.camera);
+      syncCameraViewport();
       if (
         cameraRequest !== request ||
         request.generation !== cameraGeneration ||
@@ -985,87 +1912,121 @@ async function requestCamera() {
   return request.promise;
 }
 
-function visibleFrame(canvas, source, sourceWidth, sourceHeight) {
-  const stageRect = elements.cameraStage.getBoundingClientRect();
-  const scale =
-    MAX_LIVE_ANALYSIS_EDGE / Math.max(stageRect.width, stageRect.height);
-  canvas.width = Math.max(3, Math.round(stageRect.width * scale));
-  canvas.height = Math.max(3, Math.round(stageRect.height * scale));
-  const crop = coverSourceRect(
-    sourceWidth,
-    sourceHeight,
-    stageRect.width,
-    stageRect.height,
+function detectorResultOnMainThread(image, options) {
+  const detection = detectDocument(image, options);
+  if (!detection) return null;
+  const measured = quadSize(detection.corners);
+  const measuredAspect = measured.width / Math.max(1, measured.height);
+  const recoveredAspect = quadAspect(
+    detection.corners,
+    image.width,
+    image.height,
   );
+  return {
+    corners: detection.corners,
+    confidence: detection.confidence,
+    aspect:
+      Number.isFinite(recoveredAspect) &&
+      recoveredAspect >= 0.2 &&
+      recoveredAspect <= 5
+        ? recoveredAspect
+        : measuredAspect,
+  };
+}
+
+function rejectDocumentDetectorRequests(error) {
+  for (const { reject } of documentDetectorRequests.values()) reject(error);
+  documentDetectorRequests.clear();
+}
+
+function ensureDocumentDetectorWorker() {
+  if (documentDetectorWorker || typeof Worker !== 'function') {
+    return documentDetectorWorker;
+  }
+  try {
+    const worker = new Worker(
+      new URL(
+        './document-scanner-worker.js?v=20261130-scan-app-v36',
+        import.meta.url,
+      ),
+    );
+    worker.addEventListener('message', ({ data: message }) => {
+      const pending = documentDetectorRequests.get(message?.id);
+      if (!pending) return;
+      documentDetectorRequests.delete(message.id);
+      if (message.error) pending.reject(new Error(message.error));
+      else pending.resolve(message.detection ?? null);
+    });
+    worker.addEventListener('error', () => {
+      const error = new Error('Die Dokumenterkennung wurde unterbrochen.');
+      rejectDocumentDetectorRequests(error);
+      worker.terminate();
+      if (documentDetectorWorker === worker) documentDetectorWorker = null;
+    });
+    documentDetectorWorker = worker;
+  } catch {
+    documentDetectorWorker = null;
+  }
+  return documentDetectorWorker;
+}
+
+function detectDocumentPixels(
+  image,
+  { workSize = 280, refineSize = 360, minArea = 0.08 } = {},
+) {
+  const worker = ensureDocumentDetectorWorker();
+  if (!worker) {
+    return Promise.resolve(
+      detectorResultOnMainThread(image, { workSize, refineSize, minArea }),
+    );
+  }
+  const id = ++documentDetectorRequestId;
+  const promise = new Promise((resolve, reject) => {
+    documentDetectorRequests.set(id, { resolve, reject });
+  });
+  worker.postMessage(
+    {
+      id,
+      width: image.width,
+      height: image.height,
+      buffer: image.data.buffer,
+      workSize,
+      refineSize,
+      minArea,
+    },
+    [image.data.buffer],
+  );
+  return promise;
+}
+
+function disposeDocumentDetector() {
+  rejectDocumentDetectorRequests(
+    new Error('Die Dokumenterkennung wurde beendet.'),
+  );
+  documentDetectorWorker?.terminate();
+  documentDetectorWorker = null;
+}
+
+function visibleFrame(canvas, source, sourceWidth, sourceHeight) {
+  const scale = MAX_LIVE_ANALYSIS_EDGE / Math.max(sourceWidth, sourceHeight);
+  canvas.width = Math.max(3, Math.round(sourceWidth * scale));
+  canvas.height = Math.max(3, Math.round(sourceHeight * scale));
   const context = canvas.getContext('2d', {
     alpha: false,
     willReadFrequently: true,
   });
   context.drawImage(
     source,
-    crop.x,
-    crop.y,
-    crop.width,
-    crop.height,
+    0,
+    0,
+    sourceWidth,
+    sourceHeight,
     0,
     0,
     canvas.width,
     canvas.height,
   );
-  const guideClient = elements.idGuide.getBoundingClientRect();
-  return {
-    context,
-    stageRect,
-    sourceCrop: crop,
-    guideRect: {
-      x: ((guideClient.left - stageRect.left) / stageRect.width) * canvas.width,
-      y: ((guideClient.top - stageRect.top) / stageRect.height) * canvas.height,
-      width: (guideClient.width / stageRect.width) * canvas.width,
-      height: (guideClient.height / stageRect.height) * canvas.height,
-    },
-  };
-}
-
-function applyLiveObservation(observation, timestamp, frameSize) {
-  const stableObservation = observation.documentPresent
-    ? observation
-    : { ...observation, positioned: false };
-  holdState = updateHoldState(
-    holdState,
-    stableObservation,
-    timestamp,
-    frameSize,
-  );
-  if (observation.documentPresent && observation.positioned)
-    lastPositionedBox = observation.box;
-  else if (!holdState.holding) lastPositionedBox = null;
-
-  // A single soft autofocus frame must not reset three seconds of otherwise
-  // stable positioning. updateHoldState owns the bounded grace period; after
-  // it expires both the green guide and the remembered crop are cleared.
-  const visuallyValid = Boolean(holdState.holding && lastPositionedBox);
-  setGuide(visuallyValid);
-  elements.sideLabel.textContent = sideTitle();
-  if (visuallyValid) {
-    if (holdState.ready) {
-      elements.cameraStatus.textContent = 'Aufnahme wird erstellt …';
-      elements.countdown.textContent = '';
-    } else {
-      elements.cameraStatus.textContent = `Bitte stillhalten · Aufnahme in ${Math.max(
-        1,
-        holdState.countdown,
-      )} …`;
-      elements.countdown.textContent = holdState.countdown || '';
-    }
-  } else {
-    elements.cameraStatus.textContent = activeProfile().instruction;
-    elements.countdown.textContent = '';
-  }
-  return visuallyValid;
-}
-
-function shouldCaptureAutomatically() {
-  return Boolean(holdState.ready && lastPositionedBox);
+  return { context };
 }
 
 function beginAnalysis() {
@@ -1079,13 +2040,20 @@ function beginAnalysis() {
   }
   stopAnalysis({ cancelRecognition: false });
   state = 'scanning';
-  holdState = createHoldState();
-  lastPositionedBox = null;
   lastAnalysisAt = 0;
-  setGuide(false);
+  latestDocumentDetection = null;
+  documentAutoCaptureState = createDocumentAutoCaptureState();
+  automaticCapturePending = false;
+  clearDocumentOutline();
   applyProfileVisuals();
   if (!updatePhoneOrientation()) return;
-  setCameraMessage(activeProfile().instruction);
+  const profile = activeProfile();
+  if (!profile.autoScan) {
+    setCameraMessage(profile.instruction, 'Kamera bereit.');
+    return;
+  }
+  setCameraMessage(profile.instruction, 'Kamera über das Dokument halten.');
+  renderDefaultDocumentGuide();
   const generation = analysisGeneration;
   const loop = (timestamp) => {
     if (
@@ -1095,8 +2063,14 @@ function beginAnalysis() {
     ) {
       return;
     }
-    if (timestamp - lastAnalysisAt >= LIVE_ANALYSIS_INTERVAL_MS) {
+    analysisFrame = requestAnimationFrame(loop);
+    if (
+      !documentDetectionPending &&
+      timestamp - lastAnalysisAt >= LIVE_ANALYSIS_INTERVAL_MS
+    ) {
       lastAnalysisAt = timestamp;
+      documentDetectionPending = true;
+      let image = null;
       try {
         const frame = visibleFrame(
           elements.analysisCanvas,
@@ -1104,35 +2078,161 @@ function beginAnalysis() {
           elements.camera.videoWidth,
           elements.camera.videoHeight,
         );
-        const image = frame.context.getImageData(
+        image = frame.context.getImageData(
           0,
           0,
           elements.analysisCanvas.width,
           elements.analysisCanvas.height,
         );
-        const observation = analyzeFramePosition(image, frame.guideRect, null, {
-          requireDocumentPresence: true,
-          slot: side,
-        });
-        image.data.fill(0);
-        applyLiveObservation(observation, timestamp, {
-          width: elements.analysisCanvas.width,
-          height: elements.analysisCanvas.height,
-        });
-        // `updateHoldState` keeps a short grace window for one noisy camera
-        // frame.  Once the three seconds are complete, use the last stable
-        // box even if this exact frame briefly failed edge detection; waiting
-        // for another positioned frame was the source of late/missed shots.
-        if (shouldCaptureAutomatically(observation)) {
-          void captureAutomatically();
-          return;
-        }
+        void detectDocumentPixels(image, {
+          workSize: MAX_LIVE_ANALYSIS_EDGE,
+          refineSize: 480,
+          minArea: documentMinAreaShare(side),
+        })
+          .then((detection) => {
+            if (
+              generation !== analysisGeneration ||
+              sessionClosed ||
+              state !== 'scanning'
+            ) {
+              return;
+            }
+            const frameSize = {
+              width: elements.analysisCanvas.width,
+              height: elements.analysisCanvas.height,
+            };
+            if (documentCornerDrag) return;
+            const observedAt = performance.now();
+            const rawCorners = detection?.corners
+              ? detection.corners.map((point) => ({ ...point }))
+              : null;
+            const adjustedDetection = rawCorners
+              ? {
+                  ...detection,
+                  corners: applyDocumentCornerOffsets(
+                    rawCorners,
+                    documentCornerOffsets,
+                    frameSize.width,
+                    frameSize.height,
+                  ),
+                }
+              : null;
+            if (adjustedDetection) {
+              adjustedDetection.aspect = quadAspect(
+                adjustedDetection.corners,
+                frameSize.width,
+                frameSize.height,
+              );
+            }
+            const guideCorners = defaultDocumentGuideQuad(
+              frameSize.width,
+              frameSize.height,
+              profile.aspectRatio,
+            );
+            const guidedDetection =
+              adjustedDetection?.corners &&
+              documentQuadMatchesGuide(
+                adjustedDetection.corners,
+                guideCorners,
+                frameSize.width,
+                frameSize.height,
+              )
+                ? adjustedDetection
+                : null;
+            documentAutoCaptureState = updateDocumentAutoCaptureState(
+              documentAutoCaptureState,
+              guidedDetection,
+              observedAt,
+              frameSize,
+              { holdMs: AUTO_CAPTURE_HOLD_MS },
+            );
+            if (!documentAutoCaptureState.visible) {
+              latestDocumentDetection = null;
+              resetDocumentCornerAdjustment();
+              renderDefaultDocumentGuide();
+              setCameraMessage(
+                profile.instruction,
+                'Dokument vollständig in den blauen Rahmen legen.',
+              );
+              return;
+            }
+            if (!guidedDetection?.corners) {
+              if (latestDocumentDetection) {
+                renderDocumentOutline(
+                  latestDocumentDetection,
+                  documentAutoCaptureState.progress,
+                  false,
+                );
+              }
+              return;
+            }
+            if (documentAutoCaptureState.stableFrames < 2) {
+              latestDocumentDetection = null;
+              renderDefaultDocumentGuide();
+              return;
+            }
+            latestDocumentDetection = {
+              ...guidedDetection,
+              rawCorners,
+              corners: documentAutoCaptureState.corners,
+              cornerOffsets: documentCornerOffsets.map((offset) => ({
+                ...offset,
+              })),
+              frameWidth: frameSize.width,
+              frameHeight: frameSize.height,
+              capturedAt: observedAt,
+            };
+            renderDocumentOutline(
+              latestDocumentDetection,
+              documentAutoCaptureState.progress,
+              documentAutoCaptureState.ready,
+            );
+            setCameraMessage(
+              profile.instruction,
+              documentAutoCaptureState.progress > 0
+                ? 'Stillhalten – Aufnahme erfolgt automatisch.'
+                : GREEN_FRAME_STATUS,
+            );
+            if (documentAutoCaptureState.ready && !automaticCapturePending) {
+              automaticCapturePending = true;
+              void capturePhoto({ automatic: true });
+            }
+          })
+          .catch(() => {
+            if (generation === analysisGeneration && state === 'scanning') {
+              latestDocumentDetection = null;
+              documentAutoCaptureState = createDocumentAutoCaptureState();
+              resetDocumentCornerAdjustment();
+              renderDefaultDocumentGuide();
+              setCameraMessage(
+                profile.instruction,
+                'Kamera über das Dokument halten.',
+              );
+            }
+          })
+          .finally(() => {
+            try {
+              if (image?.data?.byteLength) image.data.fill(0);
+            } catch {
+              // The worker owns a transferred pixel buffer.
+            }
+            documentDetectionPending = false;
+          });
       } catch {
-        setGuide(false);
-        setCameraMessage(activeProfile().instruction);
+        try {
+          if (image?.data?.byteLength) image.data.fill(0);
+        } catch {
+          // Ignore a transferred buffer.
+        }
+        documentDetectionPending = false;
+        resetDocumentCornerAdjustment();
+        renderDefaultDocumentGuide();
+        setCameraMessage(
+          profile.instruction,
+          'Kamera über das Dokument halten.',
+        );
       }
     }
-    analysisFrame = requestAnimationFrame(loop);
   };
   analysisFrame = requestAnimationFrame(loop);
 }
@@ -1163,92 +2263,118 @@ function captureVideoFrame() {
   };
 }
 
-function freezeGuidedVideoFrame() {
+function centeredAspectCrop(width, height, aspectRatio) {
+  if (!width || !height || !Number.isFinite(aspectRatio) || aspectRatio <= 0) {
+    throw new TypeError('Der Fotoausschnitt ist ungültig.');
+  }
+  let cropWidth = width;
+  let cropHeight = cropWidth / aspectRatio;
+  if (cropHeight > height) {
+    cropHeight = height;
+    cropWidth = cropHeight * aspectRatio;
+  }
+  return {
+    x: (width - cropWidth) / 2,
+    y: (height - cropHeight) / 2,
+    width: cropWidth,
+    height: cropHeight,
+  };
+}
+
+function freezeGuidedVideoFrame(liveQualified = false) {
   const still = captureVideoFrame();
   if (!still) return null;
-  const stageRect = elements.cameraStage.getBoundingClientRect();
-  const guideClient = elements.idGuide.getBoundingClientRect();
-  if (
-    !stageRect.width ||
-    !stageRect.height ||
-    !guideClient.width ||
-    !guideClient.height
-  ) {
-    still.close();
-    return null;
-  }
   const profile = activeProfile();
+  if (profile.autoScan) {
+    const detection = latestDocumentDetection;
+    if (
+      !detection?.corners ||
+      !detection.frameWidth ||
+      !detection.frameHeight ||
+      performance.now() - detection.capturedAt > 1_200
+    ) {
+      still.close();
+      return null;
+    }
+    return {
+      still,
+      slot: side,
+      liveQualified,
+      profile: {
+        aspectRatio: profile.aspectRatio,
+        autoScan: true,
+        captureOrientation: profile.captureOrientation,
+        wholeCard: false,
+      },
+      documentScan: {
+        corners: scaleDocumentQuad(
+          detection.corners,
+          detection.frameWidth,
+          detection.frameHeight,
+          still.width,
+          still.height,
+        ),
+        aspect: detection.aspect,
+        confidence: detection.confidence,
+        cornerOffsets: documentCornerOffsets.map((offset) => ({ ...offset })),
+        manuallyAdjusted: detection.manuallyAdjusted === true,
+      },
+    };
+  }
   return {
     still,
     slot: side,
-    // `captureAutomatically` is reached only after this frame position held
-    // the live document gate for three seconds. Preserve that qualification
-    // with the frozen snapshot so the later duplicate texture gate cannot
-    // contradict the green capture signal.
-    liveQualified: shouldCaptureAutomatically(),
+    liveQualified,
     profile: {
       aspectRatio: profile.aspectRatio,
+      autoScan: false,
       captureOrientation: profile.captureOrientation,
+      wholeCard: false,
     },
-    stageSize: {
-      width: stageRect.width,
-      height: stageRect.height,
-    },
-    guideRect: {
-      x: guideClient.left - stageRect.left,
-      y: guideClient.top - stageRect.top,
-      width: guideClient.width,
-      height: guideClient.height,
-    },
+    manualCrop: centeredAspectCrop(
+      still.width,
+      still.height,
+      profile.aspectRatio,
+    ),
   };
 }
 
 function frozenCaptureCrop(frozenCapture) {
-  const sourceBox = guideCropInSource(
-    frozenCapture.guideRect,
-    frozenCapture.still.width,
-    frozenCapture.still.height,
-    frozenCapture.stageSize.width,
-    frozenCapture.stageSize.height,
-  );
-  const portraitGuide = frozenCapture.profile.captureOrientation === 'portrait';
+  if (!frozenCapture?.manualCrop) {
+    throw new TypeError('Der Fotoausschnitt ist nicht verfügbar.');
+  }
   return {
-    crop: normalizedIdCrop(
-      sourceBox,
-      frozenCapture.still.width,
-      frozenCapture.still.height,
-      0,
-      portraitGuide ? 'portrait' : 'landscape',
-      frozenCapture.profile.aspectRatio,
-    ),
-    portraitGuide,
+    crop: frozenCapture.manualCrop,
+    portraitGuide: false,
+    guideBox: frozenCapture.manualCrop,
   };
 }
 
 function frozenCapturePreview(frozenCapture) {
   const previewCanvas = document.createElement('canvas');
   try {
-    const { crop, portraitGuide } = frozenCaptureCrop(frozenCapture);
-    const layout = portraitGuide
-      ? portraitCaptureLayout(crop, 900, frozenCapture.profile.aspectRatio)
-      : {
-          width: Math.max(1, Math.floor(Math.min(900, crop.width))),
-          height: 0,
-        };
-    previewCanvas.width = layout.width;
-    previewCanvas.height = portraitGuide
-      ? layout.height
-      : Math.max(
-          1,
-          Math.floor(layout.width / frozenCapture.profile.aspectRatio),
-        );
+    let crop = null;
+    if (frozenCapture.documentScan) {
+      const layout = documentOutputSize(
+        frozenCapture.documentScan.corners,
+        frozenCapture.documentScan.aspect,
+        { maximumLongEdge: 900, minimumLongEdge: 500 },
+      );
+      previewCanvas.width = layout.width;
+      previewCanvas.height = layout.height;
+    } else {
+      crop = frozenCaptureCrop(frozenCapture).crop;
+      const scale = Math.min(1, 900 / Math.max(crop.width, crop.height));
+      previewCanvas.width = Math.max(1, Math.round(crop.width * scale));
+      previewCanvas.height = Math.max(1, Math.round(crop.height * scale));
+    }
     const context = previewCanvas.getContext('2d', { alpha: false });
     if (!context) return '';
-    if (portraitGuide) {
-      drawPortraitCropAsLandscape(
+    if (frozenCapture.documentScan) {
+      drawPerspectiveQuadAsRectangle(
         context,
         frozenCapture.still.source,
-        crop,
+        namedDocumentQuad(frozenCapture.documentScan.corners),
         previewCanvas.width,
         previewCanvas.height,
       );
@@ -1275,11 +2401,12 @@ function frozenCapturePreview(frozenCapture) {
 }
 
 function showCaptureProcessing(frozenCapture) {
+  setCameraViewportMode(false);
   elements.captureProcessingImage.removeAttribute('src');
-  elements.captureProcessingImage.parentElement.classList.toggle(
-    'is-passport',
-    frozenCapture.profile.aspectRatio === PASSPORT_ASPECT_RATIO,
-  );
+  const previewAspect =
+    frozenCapture.documentScan?.aspect || frozenCapture.profile.aspectRatio;
+  elements.captureProcessingImage.parentElement.style.aspectRatio =
+    String(previewAspect);
   elements.captureProcessing.classList.remove('is-error');
   elements.captureProcessingTitle.textContent = 'Scan wird geprüft';
   elements.captureProcessingStatus.textContent =
@@ -1299,10 +2426,119 @@ function setCaptureProcessingPreview(frozenCapture) {
   if (preview) elements.captureProcessingImage.src = preview;
 }
 
-function showCaptureFailure(message) {
+function documentMinAreaShare(slot, { final = false } = {}) {
+  if (!isWholeCardSlot(slot)) return DOCUMENT_MIN_AREA_SHARE;
+  return final ? CARD_FINAL_MIN_AREA_SHARE : CARD_LIVE_MIN_AREA_SHARE;
+}
+
+async function detectDocumentInStill(still, minArea) {
+  const canvas = document.createElement('canvas');
+  const scale = Math.min(
+    1,
+    FINAL_DOCUMENT_DETECTION_EDGE / Math.max(still.width, still.height),
+  );
+  canvas.width = Math.max(3, Math.round(still.width * scale));
+  canvas.height = Math.max(3, Math.round(still.height * scale));
+  let image = null;
+  try {
+    const context = canvas.getContext('2d', {
+      alpha: false,
+      willReadFrequently: true,
+    });
+    context.drawImage(
+      still.source,
+      0,
+      0,
+      still.width,
+      still.height,
+      0,
+      0,
+      canvas.width,
+      canvas.height,
+    );
+    image = context.getImageData(0, 0, canvas.width, canvas.height);
+    const detection = await detectDocumentPixels(image, {
+      workSize: 420,
+      refineSize: FINAL_DOCUMENT_DETECTION_EDGE,
+      minArea,
+    });
+    if (!detection?.corners) return null;
+    return {
+      ...detection,
+      corners: scaleDocumentQuad(
+        detection.corners,
+        canvas.width,
+        canvas.height,
+        still.width,
+        still.height,
+      ),
+    };
+  } catch {
+    return null;
+  } finally {
+    try {
+      if (image?.data?.byteLength) image.data.fill(0);
+    } catch {
+      // The worker owns a transferred pixel buffer.
+    }
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+function finalDocumentScan(frozenCapture, detected) {
+  const live = frozenCapture.documentScan;
+  if (!detected?.corners || live.manuallyAdjusted === true) return live;
+  // A faint paper edge can disappear in the frozen high-resolution frame
+  // while a stronger printed box remains visible. Never let this refinement
+  // replace the complete live outline with only part of the document.
+  if (
+    documentQuadArea(detected.corners) <
+    documentQuadArea(live.corners) * FINAL_DOCUMENT_MINIMUM_LIVE_AREA_RATIO
+  ) {
+    return live;
+  }
+  // This pass analyses the pixels that were actually frozen. It is therefore
+  // authoritative if the phone or document moved after the last live sample.
+  // A touch correction remains an intentional user decision and is therefore
+  // applied to this sharper, full-resolution detection as normalized offsets.
+  const corners = applyDocumentCornerOffsets(
+    detected.corners,
+    live.cornerOffsets || createDocumentCornerOffsets(),
+    frozenCapture.still.width,
+    frozenCapture.still.height,
+  );
+  if (
+    !documentQuadsAreConsistent(
+      live.corners,
+      corners,
+      frozenCapture.still.width,
+      frozenCapture.still.height,
+    )
+  ) {
+    // The sharp still-image pass may lock onto a table, monitor or picture
+    // frame. Never replace the outline the applicant actually saw with a
+    // different rectangle after the shutter was pressed.
+    return live;
+  }
+  return {
+    corners,
+    aspect: quadAspect(
+      corners,
+      frozenCapture.still.width,
+      frozenCapture.still.height,
+    ),
+    confidence: detected.confidence,
+    cornerOffsets: live.cornerOffsets,
+    manuallyAdjusted: live.manuallyAdjusted === true,
+  };
+}
+
+function showCaptureFailure(message, title = 'Scan nicht übernommen') {
   state = 'capture-rejected';
+  setCameraViewportMode(false);
   elements.captureProcessing.classList.add('is-error');
-  elements.captureProcessingTitle.textContent = 'Scan nicht übernommen';
+  elements.captureProcessingTitle.textContent = title;
   elements.captureProcessingStatus.textContent = message;
   elements.captureProcessingSpinner.hidden = true;
   elements.captureProcessingRetry.hidden = false;
@@ -1317,6 +2553,7 @@ function retryRejectedCapture() {
   clearCaptureProcessing();
   elements.cameraStage.hidden = false;
   state = 'scanning';
+  setCameraViewportMode(true);
   setGuide(false);
   setCameraMessage(
     'Kamera wird geöffnet …',
@@ -1346,19 +2583,26 @@ function clearTaxIdEntry() {
 function showCaptureReview(result, consentCopy) {
   acceptedCapture = result;
   stopCamera();
+  setCameraViewportMode(false);
   void requestPortraitPostCapturePresentation();
   elements.cameraStage.hidden = true;
   clearCaptureProcessing();
   previewUrl = URL.createObjectURL(result.blob);
   elements.preview.src = previewUrl;
+  if (result.width && result.height) {
+    elements.preview.parentElement.style.aspectRatio = `${result.width} / ${result.height}`;
+  }
   elements.reviewTitle.textContent = sideTitle();
   elements.consentLabel.textContent = consentCopy;
   elements.consent.checked = false;
   elements.useCapture.disabled = true;
-  elements.useCapture.textContent =
-    side === 'tax-id' ? 'Nummer übernehmen' : 'Aufnahme verwenden';
-  elements.repeatCapture.textContent =
-    side === 'tax-id' ? 'Ändern' : 'Neu aufnehmen';
+  const enteredNumber = side === 'tax-id' || result.fromTypedNumber === true;
+  elements.useCapture.textContent = enteredNumber
+    ? 'Nummer übernehmen'
+    : 'Aufnahme verwenden';
+  elements.repeatCapture.textContent = enteredNumber
+    ? 'Ändern'
+    : 'Neu aufnehmen';
   elements.repeatCapture.disabled = false;
   elements.reviewStatus.textContent = '';
   elements.uploadProgress.hidden = true;
@@ -1374,7 +2618,11 @@ function taxIdDisplayValue(value) {
   return `${value.slice(0, 2)} ${value.slice(2, 5)} ${value.slice(5, 8)} ${value.slice(8)}`;
 }
 
-async function renderTypedTaxId(value) {
+function socialSecurityNumberDisplayValue(value) {
+  return `${value.slice(0, 2)} ${value.slice(2, 8)} ${value.slice(8, 9)} ${value.slice(9)}`;
+}
+
+async function renderTypedNumber(profile, value) {
   const canvas = document.createElement('canvas');
   canvas.width = TAX_ID_PAGE_WIDTH;
   canvas.height = TAX_ID_PAGE_HEIGHT;
@@ -1389,24 +2637,23 @@ async function renderTypedTaxId(value) {
     context.fillText('SICHERHEIT NORD', 90, 120);
     context.fillStyle = '#12223d';
     context.font = '700 54px system-ui, sans-serif';
-    context.fillText('Steueridentifikationsnummer', 90, 410);
+    context.fillText(profile.title, 90, 410);
     context.fillStyle = '#ffffff';
     context.strokeStyle = '#6f858d';
     context.lineWidth = 5;
     context.fillRect(80, 570, 1_240, 300);
     context.strokeRect(80, 570, 1_240, 300);
     context.fillStyle = '#12223d';
-    context.font = '700 74px ui-monospace, SFMono-Regular, Consolas, monospace';
+    const displayValue = profile.display(value);
+    const fontSize = Math.max(48, Math.min(74, 1_050 / displayValue.length));
+    context.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Consolas, monospace`;
     context.textAlign = 'center';
-    context.fillText(taxIdDisplayValue(value), 700, 750);
+    context.fillText(displayValue, 700, 750);
     context.textAlign = 'left';
     context.font = '500 38px system-ui, sans-serif';
-    context.fillText('Vom Bewerber eingegeben und bestätigt.', 90, 1_080);
-    context.fillText(
-      'Die amtliche Zuordnung erfolgt im ELStAM-Verfahren.',
-      90,
-      1_150,
-    );
+    profile.noteLines.forEach((line, index) => {
+      context.fillText(line, 90, 1_080 + index * 70);
+    });
     const encoded = await canvasToJpeg(canvas);
     return {
       quality: { accepted: true, status: 'accepted' },
@@ -1414,11 +2661,32 @@ async function renderTypedTaxId(value) {
       bytes: encoded.bytes,
       width: canvas.width,
       height: canvas.height,
+      fromTypedNumber: true,
     };
   } finally {
     canvas.width = 0;
     canvas.height = 0;
   }
+}
+
+function markResumeAlreadyAvailable() {
+  const current = currentWizardDocument();
+  if (
+    current?.id !== 'resume' ||
+    busy ||
+    pendingConfirm ||
+    sessionClosed ||
+    !sessionClaimed
+  ) {
+    return;
+  }
+  const targetSlot = nextDocumentSlot(current, completedSlots);
+  if (targetSlot !== 'resume') return;
+  alreadyAvailableDocumentIds.add(current.id);
+  wizardIndex = Math.min(wizardIndex + 1, availableDocuments().length);
+  selectedDocumentIds.clear();
+  selectionLocked = false;
+  showDashboard();
 }
 
 async function imageSourceFromFile(file) {
@@ -1482,14 +2750,6 @@ async function normalizeTaxIdPhoto(file) {
       width,
       height,
     );
-    const photoImage = context.getImageData(0, 0, canvas.width, canvas.height);
-    const photoQuality = analyzeCaptureQuality(photoImage);
-    photoImage.data.fill(0);
-    if (!photoQuality.accepted) throw new Error(photoQuality.message);
-    const recognition = await recognizeDocumentCanvas(canvas, 'tax-id');
-    if (!recognition.accepted) {
-      throw new Error(documentRecognitionMessage(recognition));
-    }
     const encoded = await canvasToJpeg(canvas);
     return {
       quality: { accepted: true, status: 'accepted' },
@@ -1505,57 +2765,92 @@ async function normalizeTaxIdPhoto(file) {
   }
 }
 
-function requiresPostCaptureDocumentChecks(frozenCapture) {
-  return (
-    frozenCapture?.liveQualified !== true || frozenCapture?.slot === 'tax-id'
-  );
+// Every technically captured image reaches the review screen. The applicant
+// decides there whether it is sharp and complete; automated quality or OCR
+// guesses must never reject a scan.
+function requiresPostCaptureDocumentChecks(_frozenCapture) {
+  return false;
+}
+
+function requiresStrictQualityCheck(_frozenCapture) {
+  return false;
 }
 
 async function produceCapture(frozenCapture, capturedCameraGeneration) {
-  // The frame and guide geometry were frozen synchronously at the 3–2–1
-  // boundary, before the live stream was closed. All slower checks below use
-  // that exact immutable capture.
   const still = frozenCapture?.still;
   if (!still) throw new Error('Das Kamerabild ist noch nicht bereit.');
   const canvas = elements.captureCanvas;
   const capturedSlot = frozenCapture.slot;
-  const capturedProfile = frozenCapture.profile;
   const captureKind = still.kind;
   let image = null;
-  let temporaryCanvas = null;
+  let pageCanvas = null;
   try {
-    const { crop, portraitGuide } = frozenCaptureCrop(frozenCapture);
-    const nativeLayout = portraitGuide
-      ? portraitCaptureLayout(
-          crop,
-          MAX_CAPTURE_LONG_EDGE,
-          capturedProfile.aspectRatio,
-        )
-      : {
-          width: Math.max(
-            1,
-            Math.floor(Math.min(MAX_CAPTURE_LONG_EDGE, crop.width)),
-          ),
+    let nativeWidth;
+    let nativeHeight;
+    let context;
+    if (frozenCapture.documentScan) {
+      const detected = await detectDocumentInStill(
+        still,
+        documentMinAreaShare(capturedSlot, { final: true }),
+      );
+      if (
+        sessionClosed ||
+        state !== 'capturing' ||
+        side !== capturedSlot ||
+        cameraGeneration !== capturedCameraGeneration
+      ) {
+        return {
+          quality: {
+            accepted: false,
+            status: 'interrupted',
+            message: 'Die Aufnahme wurde unterbrochen. Bitte erneut versuchen.',
+          },
         };
-    const nativeWidth = nativeLayout.width;
-    const nativeHeight = portraitGuide
-      ? nativeLayout.height
-      : Math.max(1, Math.floor(nativeWidth / capturedProfile.aspectRatio));
-    canvas.width = nativeWidth;
-    canvas.height = nativeHeight;
-    let context = canvas.getContext('2d', {
-      alpha: false,
-      willReadFrequently: true,
-    });
-    if (portraitGuide) {
-      drawPortraitCropAsLandscape(
+      }
+      const scan = finalDocumentScan(frozenCapture, detected);
+      const layout = documentOutputSize(scan.corners, scan.aspect, {
+        maximumLongEdge: MAX_CAPTURE_LONG_EDGE,
+        minimumLongEdge: 1_200,
+      });
+      nativeWidth = layout.width;
+      nativeHeight = layout.height;
+      canvas.width = nativeWidth;
+      canvas.height = nativeHeight;
+      context = canvas.getContext('2d', {
+        alpha: false,
+        willReadFrequently: true,
+      });
+      if (!context) {
+        throw new Error('Die Aufnahme konnte nicht verarbeitet werden.');
+      }
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = 'high';
+      drawPerspectiveQuadAsRectangle(
         context,
         still.source,
-        crop,
+        namedDocumentQuad(scan.corners),
         nativeWidth,
         nativeHeight,
       );
     } else {
+      const { crop } = frozenCaptureCrop(frozenCapture);
+      const scale = Math.min(
+        1,
+        MAX_CAPTURE_LONG_EDGE / Math.max(crop.width, crop.height),
+      );
+      nativeWidth = Math.max(1, Math.round(crop.width * scale));
+      nativeHeight = Math.max(1, Math.round(crop.height * scale));
+      canvas.width = nativeWidth;
+      canvas.height = nativeHeight;
+      context = canvas.getContext('2d', {
+        alpha: false,
+        willReadFrequently: true,
+      });
+      if (!context) {
+        throw new Error('Die Aufnahme konnte nicht verarbeitet werden.');
+      }
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = 'high';
       context.drawImage(
         still.source,
         crop.x,
@@ -1568,27 +2863,48 @@ async function produceCapture(frozenCapture, capturedCameraGeneration) {
         nativeHeight,
       );
     }
-    // The exact guide crop now lives on captureCanvas. Release the full camera
-    // frame before OCR so a 4K source does not stay resident during recognition.
     still.close();
-    image = context.getImageData(0, 0, nativeWidth, nativeHeight);
-    const tolerateLocalizedSecurityReflection = capturedSlot === 'id-back';
-    const nativeQuality = analyzeCaptureQuality(image, {
-      ...(captureKind === 'video'
+
+    const qualityRect = {
+      x: 0,
+      y: 0,
+      width: nativeWidth,
+      height: nativeHeight,
+    };
+    image = context.getImageData(
+      qualityRect.x,
+      qualityRect.y,
+      qualityRect.width,
+      qualityRect.height,
+    );
+    const tolerateLocalizedSecurityReflection =
+      capturedSlot === 'id-back' ||
+      identityDocumentPage(capturedSlot)?.back === true;
+    const runPostCaptureDocumentChecks =
+      requiresPostCaptureDocumentChecks(frozenCapture);
+    const runStrictQualityCheck = requiresStrictQualityCheck(frozenCapture);
+    const videoMinimums =
+      captureKind === 'video'
         ? {
             minimumLongEdge: VIDEO_FALLBACK_MIN_LONG_EDGE,
             minimumShortEdge: VIDEO_FALLBACK_MIN_SHORT_EDGE,
-            minimumSharpness: VIDEO_FALLBACK_MIN_SHARPNESS,
           }
+        : {};
+    const nativeQuality = analyzeCaptureQuality(image, {
+      ...videoMinimums,
+      ...(frozenCapture.documentScan
+        ? documentScanEdgeMinimums(nativeWidth, nativeHeight, videoMinimums)
+        : {}),
+      ...(captureKind === 'video'
+        ? { minimumSharpness: VIDEO_FALLBACK_MIN_SHARPNESS }
         : {}),
       tolerateLocalizedSecurityReflection,
     });
-    if (!nativeQuality.accepted) {
+    if (runStrictQualityCheck && !nativeQuality.accepted) {
       image.data.fill(0);
       return { quality: nativeQuality };
     }
-    const runPostCaptureDocumentChecks =
-      requiresPostCaptureDocumentChecks(frozenCapture);
+
     if (runPostCaptureDocumentChecks) {
       const documentPresence = analyzeDocumentPresence(image, {
         slot: capturedSlot,
@@ -1601,6 +2917,7 @@ async function produceCapture(frozenCapture, capturedCameraGeneration) {
     }
     image.data.fill(0);
     image = null;
+
     if (runPostCaptureDocumentChecks) {
       const recognition = await recognizeDocumentCanvas(canvas, capturedSlot);
       if (
@@ -1627,56 +2944,70 @@ async function produceCapture(frozenCapture, capturedCameraGeneration) {
         };
       }
     }
-    const outputWidth =
-      captureKind === 'video' && nativeWidth < VIDEO_FALLBACK_OUTPUT_LONG_EDGE
-        ? VIDEO_FALLBACK_OUTPUT_LONG_EDGE
-        : nativeWidth;
-    const outputHeight = Math.max(
-      1,
-      Math.floor(outputWidth / capturedProfile.aspectRatio),
-    );
-    if (outputWidth !== nativeWidth) {
-      temporaryCanvas = document.createElement('canvas');
-      temporaryCanvas.width = nativeWidth;
-      temporaryCanvas.height = nativeHeight;
-      temporaryCanvas
-        .getContext('2d', { alpha: false })
-        .drawImage(canvas, 0, 0);
-      canvas.width = outputWidth;
-      canvas.height = outputHeight;
-      context = canvas.getContext('2d', {
-        alpha: false,
-        willReadFrequently: true,
-      });
-      context.imageSmoothingEnabled = true;
-      context.imageSmoothingQuality = 'high';
-      context.drawImage(
-        temporaryCanvas,
-        0,
-        0,
-        nativeWidth,
-        nativeHeight,
-        0,
-        0,
-        outputWidth,
-        outputHeight,
-      );
+
+    if (frozenCapture.documentScan) {
+      image = context.getImageData(0, 0, nativeWidth, nativeHeight);
+      enhanceScanPixels(image);
+      context.putImageData(image, 0, 0);
+      image.data.fill(0);
+      image = null;
     }
-    image = context.getImageData(0, 0, outputWidth, outputHeight);
-    enhanceScanPixels(image);
-    context.putImageData(image, 0, 0);
-    image.data.fill(0);
-    image = null;
-    let quality = nativeQuality;
-    if (runPostCaptureDocumentChecks) {
-      const finalImage = context.getImageData(0, 0, outputWidth, outputHeight);
-      quality = analyzeCaptureQuality(finalImage, {
+
+    let observedQuality = nativeQuality;
+    if (runStrictQualityCheck) {
+      const finalImage = context.getImageData(0, 0, nativeWidth, nativeHeight);
+      observedQuality = analyzeCaptureQuality(finalImage, {
+        ...(frozenCapture.documentScan
+          ? documentScanEdgeMinimums(nativeWidth, nativeHeight)
+          : {}),
         tolerateLocalizedSecurityReflection,
       });
       finalImage.data.fill(0);
-      if (!quality.accepted) return { quality };
+      if (!observedQuality.accepted) return { quality: observedQuality };
     }
-    const encoded = await canvasToJpeg(canvas);
+    const quality = observedQuality.accepted
+      ? observedQuality
+      : {
+          accepted: true,
+          status: 'accepted-for-review',
+          message:
+            'Bitte prüfen Sie selbst, ob das Dokument vollständig und gut lesbar ist.',
+        };
+
+    // Health insurance and bank details: card or paper, decided by shape.
+    const outputSlot = automaticCaptureSlot(
+      currentWizardDocument(),
+      completedSlots,
+      capturedSlot,
+      { width: nativeWidth, height: nativeHeight },
+    );
+    // The laptop accepts each slot only in its exact page shape. The scan
+    // keeps its own shape (receipt, letter, card) and sits unscaled on such
+    // a page, the same convention as for picked files.
+    const page = relayPageLayout(outputSlot, nativeWidth, nativeHeight);
+    pageCanvas = document.createElement('canvas');
+    pageCanvas.width = page.width;
+    pageCanvas.height = page.height;
+    const pageContext = pageCanvas.getContext('2d', { alpha: false });
+    if (!pageContext) {
+      throw new Error('Die Aufnahme konnte nicht verarbeitet werden.');
+    }
+    pageContext.fillStyle = relayPageBackground(outputSlot);
+    pageContext.fillRect(0, 0, page.width, page.height);
+    pageContext.imageSmoothingEnabled = true;
+    pageContext.imageSmoothingQuality = 'high';
+    pageContext.drawImage(
+      canvas,
+      0,
+      0,
+      nativeWidth,
+      nativeHeight,
+      page.x,
+      page.y,
+      page.drawWidth,
+      page.drawHeight,
+    );
+    const encoded = await canvasToJpeg(pageCanvas);
     if (
       sessionClosed ||
       state !== 'capturing' ||
@@ -1696,49 +3027,76 @@ async function produceCapture(frozenCapture, capturedCameraGeneration) {
       quality,
       blob: encoded.blob,
       bytes: encoded.bytes,
-      width: outputWidth,
-      height: outputHeight,
+      slot: outputSlot,
+      singleSidedIdentityPage:
+        Boolean(frozenCapture.documentScan) &&
+        isIdentityDocumentSlot(outputSlot) &&
+        isSingleSidedIdentityCapture(nativeWidth, nativeHeight),
+      width: page.width,
+      height: page.height,
     };
   } finally {
     if (image) image.data.fill(0);
-    if (temporaryCanvas) {
-      temporaryCanvas.width = 0;
-      temporaryCanvas.height = 0;
-    }
     still.close();
     canvas.width = 0;
     canvas.height = 0;
+    if (pageCanvas) {
+      pageCanvas.width = 0;
+      pageCanvas.height = 0;
+    }
   }
 }
 
-const STATUS_COPY = Object.freeze({
-  open: 'Auswählbar',
-  selected: 'Offen',
-  'not-selected': 'Auswählbar',
-  'not-scanned': 'Offen',
-  'in-progress': 'Offen',
-  complete: 'Abgeschlossen',
-});
-
 function documentSlotLabel(slot) {
+  const identityPage = identityDocumentPage(slot);
+  if (identityPage?.document === 1) {
+    return identityPage.back ? 'Rückseite' : 'Vorderseite oder Datenseite';
+  }
+  if (identityPage) {
+    const label = `Zusätzliches Ausweisdokument ${identityPage.document - 1}`;
+    return identityPage.back ? `${label} (Rückseite)` : label;
+  }
+  const registrationNumber = registrationCertificateSlotNumber(slot);
+  if (registrationNumber !== null)
+    return `Meldebescheinigung ${registrationNumber}`;
+  const qualificationNumber = qualificationCertificateSlotNumber(slot);
+  if (qualificationNumber !== null)
+    return `Qualifikationsnachweis ${qualificationNumber}`;
   if (slot.endsWith('-front') || slot === 'front') return 'Vorderseite';
   if (slot.endsWith('-back') || slot === 'back') return 'Rückseite';
   if (slot === 'passport-data') return 'Datenseite';
-  if (slot === 'tax-id') return 'Dokument';
-  return SLOT_PROFILES[slot]?.title || 'Dokument';
+  if (slot === 'tax-id' || slot === 'health-insurance-document')
+    return 'Dokument';
+  return profileForSlot(slot).title || 'Dokument';
 }
 
 function closeExpandedDocumentPreview({ restoreFocus = true } = {}) {
-  if (elements.imagePreview.hidden) return;
+  const previewWasOpen = !elements.imagePreview.hidden;
   elements.imagePreview.hidden = true;
   elements.imagePreviewImage.removeAttribute('src');
   elements.documentPreview.inert = false;
   elements.documentPreview.removeAttribute('aria-hidden');
+  elements.identity.inert = false;
+  elements.identity.removeAttribute('aria-hidden');
+  elements.review.inert = false;
+  elements.review.removeAttribute('aria-hidden');
   const focusTarget = expandedPreviewFocusTarget;
   expandedPreviewFocusTarget = null;
-  if (restoreFocus && focusTarget?.isConnected) {
+  if (previewWasOpen && restoreFocus && focusTarget?.isConnected) {
     focusTarget.focus({ preventScroll: true });
   }
+}
+
+function openReviewPreview() {
+  if (state !== 'review' || elements.review.hidden || !previewUrl) return;
+  expandedPreviewFocusTarget = elements.reviewPreviewOpen;
+  elements.imagePreviewTitle.textContent = `${sideTitle()} – große Ansicht`;
+  elements.imagePreviewImage.src = previewUrl;
+  elements.imagePreviewImage.alt = `Große Vorschau: ${sideTitle()}`;
+  elements.review.inert = true;
+  elements.review.setAttribute('aria-hidden', 'true');
+  elements.imagePreview.hidden = false;
+  elements.imagePreviewClose.focus({ preventScroll: true });
 }
 
 function openExpandedDocumentPreview(documentDefinition, slot, focusTarget) {
@@ -1757,7 +3115,10 @@ function openExpandedDocumentPreview(documentDefinition, slot, focusTarget) {
 function renderCompletedDocumentPreview(documentDefinition) {
   if (!hasCompletedDocumentPreview(documentDefinition)) return false;
   const fragment = document.createDocumentFragment();
-  for (const slot of documentDefinition.slots) {
+  for (const slot of documentSlotsForDefinition(
+    documentDefinition,
+    completedSlots,
+  )) {
     const preview = completedCapturePreviews.get(slot);
     if (!preview) return false;
     const label = documentSlotLabel(slot);
@@ -1804,62 +3165,365 @@ function closeCompletedDocumentPreview() {
   elements.dashboardTitle.focus({ preventScroll: true });
 }
 
+function currentWizardDocument() {
+  return availableDocuments()[wizardIndex] || null;
+}
+
+// The relay accepts the health card only as a pair. A lone side (deferred,
+// or left behind after switching to the set-10 document) stays uploaded but
+// is left out of the final confirmation.
+function confirmableCompletedSlots() {
+  if (completedSlots.has('health-front') && completedSlots.has('health-back'))
+    return [...completedSlots];
+  return [...completedSlots].filter(
+    (slot) => slot !== 'health-front' && slot !== 'health-back',
+  );
+}
+
+// Slots the relay reports after a reload must all belong to a document of the
+// negotiated set (card, set-10 alternative or numbered repeatable slot).
+function claimedSlotsBelongToSession(slots) {
+  const documents = availableDocuments();
+  return (
+    Array.isArray(slots) &&
+    slots.every((slot) =>
+      documents.some((documentDefinition) =>
+        documentAcceptsSlot(documentDefinition, slot),
+      ),
+    )
+  );
+}
+
+// Ausweis step without a "Rückseite | Weiteres Dokument" choice: after a page
+// that was clearly no card (passport data page, sheet) the next page starts a
+// further document; otherwise it is the back. Unclear shapes, picked files
+// and pages from before a reload keep the usual front-then-back order.
+function identitySlotOptions(documentDefinition) {
+  if (
+    documentDefinition?.id !== 'identity-document' ||
+    !identityDocumentAwaitsBack(completedSlots)
+  ) {
+    return {};
+  }
+  const lastPage = [...completedSlots]
+    .filter(isIdentityDocumentSlot)
+    .sort((first, second) => first.localeCompare(second))
+    .at(-1);
+  return { newDocument: singleSidedIdentitySlots.has(lastPage) };
+}
+
+// The slot the adaptive camera scanner opens next for a document.
+function cameraTargetSlot(documentDefinition) {
+  return nextDocumentSlot(
+    documentDefinition,
+    completedSlots,
+    identitySlotOptions(documentDefinition),
+  );
+}
+
+// The scanner accepts any rectangular document directly. Card/document and
+// back/additional-document chooser buttons are therefore unnecessary: health
+// and bank scans are told apart by shape, the Ausweis continues with the back
+// unless the last page was clearly single-sided.
+function wizardTargetSlot(documentDefinition) {
+  if (alreadyAvailableDocumentIds.has(documentDefinition?.id)) return null;
+  return nextDocumentSlot(
+    documentDefinition,
+    completedSlots,
+    identitySlotOptions(documentDefinition),
+  );
+}
+
 function renderDashboard() {
   const documents = availableDocuments();
-  elements.taxIdCard.hidden = documentSetVersion < 3;
-  for (const documentDefinition of documents) {
-    const selected = selectedDocumentIds.has(documentDefinition.id);
-    const scanStatus = documentScanStatus(documentDefinition, completedSlots);
-    const previewAvailable =
-      scanStatus === 'complete' &&
-      hasCompletedDocumentPreview(documentDefinition);
-    const status =
-      sessionClosed && scanStatus === 'open'
-        ? 'not-scanned'
-        : selectionLocked
-          ? selected
-            ? scanStatus
-            : 'not-selected'
-          : scanStatus;
-    const card = elements.documentList.querySelector(
-      `[data-document="${documentDefinition.id}"]`,
+  const current = currentWizardDocument();
+  const confirmableSlots = confirmableCompletedSlots();
+  const nextSlot = current ? wizardTargetSlot(current) : null;
+  const currentAlreadyAvailable = alreadyAvailableDocumentIds.has(current?.id);
+  const currentStatus = current
+    ? currentAlreadyAvailable
+      ? 'complete'
+      : documentScanStatus(current, completedSlots)
+    : null;
+  const partial = currentStatus === 'in-progress';
+  const repeatableDocument = Boolean(current?.repeatable);
+  const passportPhoto = current?.id === 'passport-photo';
+  const typedNumber = nextSlot ? numberEntryProfile(nextSlot) : null;
+  const identityOnly =
+    documentSetVersion === IDENTITY_ONLY_DOCUMENT_SET_VERSION;
+  const choosePassport =
+    identityOnly && current?.id === 'identity-card' && currentStatus === 'open';
+  const uncapturedLastIdentityOption =
+    identityOnly &&
+    currentStatus === 'open' &&
+    wizardIndex === documents.length - 1;
+  const locked = busy || pendingConfirm || sessionClosed || !sessionClaimed;
+  elements.documentList.querySelectorAll('[data-document]').forEach((card) => {
+    const definition = documents.find(
+      (candidate) => candidate.id === card.dataset.document,
     );
-    const statusElement = card?.querySelector('[data-status]');
-    if (card && statusElement) {
-      statusElement.textContent = STATUS_COPY[status];
-      statusElement.className = `document-status is-${status}`;
-      card.disabled =
-        (busy && !sessionClosed) ||
-        pendingConfirm ||
-        (scanStatus === 'complete'
-          ? !previewAvailable
-          : sessionClosed || (selectionLocked && !selected));
-      card.classList.toggle('is-selected', selected);
-      card.classList.toggle('is-not-selected', selectionLocked && !selected);
-      card.classList.toggle('is-previewable', previewAvailable);
-      card.removeAttribute('aria-pressed');
-      card.setAttribute(
-        'aria-label',
-        `${documentDefinition.title}: ${STATUS_COPY[status]}${previewAvailable ? ', Vorschau öffnen' : ''}`,
-      );
-    }
-  }
-  elements.documentFinish.hidden = false;
+    card.hidden = !definition || definition.id !== current?.id;
+    // Only a transferred document can be tapped (to view it); otherwise the
+    // card is a plain title and the buttons below start the capture.
+    card.disabled =
+      locked ||
+      !definition ||
+      alreadyAvailableDocumentIds.has(definition.id) ||
+      documentScanStatus(definition, completedSlots) !== 'complete';
+    if (!definition) return;
+    // Set 10 renames "Krankenkassenkarte" and "Bankkarte"; older sets keep
+    // the static label.
+    const title = card.querySelector('strong');
+    if (title) title.textContent = definition.title;
+  });
+  elements.dashboardTitle.textContent = current
+    ? 'Dokumente erfassen'
+    : 'Bereit zum Abschließen';
+  // While a document is open the heading only stays for screen readers; the
+  // document card itself names what to capture.
+  elements.dashboardTitle.classList.toggle('visually-hidden', Boolean(current));
+  elements.wizardProgress.textContent = current
+    ? `Dokument ${wizardIndex + 1} von ${documents.length}`
+    : `${documents.length} Schritte bearbeitet`;
+  elements.wizardMeter.max = documents.length;
+  elements.wizardMeter.value = wizardIndex;
+  // No per-document "Vorderseite …: Scannen oder eine Datei …" text: the two
+  // buttons speak for themselves. After a confirmed repeatable document, the
+  // blank status and the "Weiter" button are enough; no explanatory copy is
+  // inserted below the controls.
+  const wizardInstruction = '';
+  elements.wizardInstruction.hidden = !wizardInstruction;
+  elements.wizardInstruction.textContent = wizardInstruction;
+  elements.wizardMethods.hidden = !nextSlot;
+  elements.wizardCamera.textContent = passportPhoto
+    ? 'Foto aufnehmen'
+    : 'Mit Kamera scannen';
+  elements.wizardFile.textContent = passportPhoto
+    ? 'Foto hochladen'
+    : 'Datei hochladen';
+  elements.wizardCamera.disabled = locked;
+  elements.wizardFile.disabled = locked;
+  elements.wizardFileDocuments.disabled = locked;
+  elements.wizardFileMedia.disabled = locked;
+  setWizardFileSourcesOpen(
+    wizardFileSourcesOpen && Boolean(nextSlot) && !locked,
+  );
+  elements.wizardTaxType.hidden = !typedNumber;
+  elements.wizardTaxType.textContent = typedNumber
+    ? typedNumber.buttonLabel
+    : 'Nummer eingeben';
+  elements.wizardTaxType.disabled = locked;
+  elements.wizardAlreadyAvailable.hidden =
+    current?.id !== 'resume' || !nextSlot;
+  elements.wizardAlreadyAvailable.disabled = locked;
+  // The first document has nothing to go back to, so the button is not shown.
+  elements.wizardBack.hidden = wizardIndex === 0;
+  elements.wizardBack.disabled = locked || wizardIndex === 0;
+  elements.wizardNext.hidden = !current || uncapturedLastIdentityOption;
+  elements.wizardNext.disabled =
+    locked || (partial && current?.id !== 'health-card');
+  elements.wizardNext.textContent = choosePassport
+    ? 'Reisepass verwenden'
+    : repeatableDocument && currentStatus === 'complete'
+      ? 'Weiter'
+      : nextSlot
+        ? 'Später nachreichen'
+        : 'Weiter';
+  elements.documentFinish.hidden =
+    Boolean(current) ||
+    (documentSetVersion !== HIRING_DOCUMENT_SET_VERSION &&
+      confirmableSlots.length === 0);
   elements.finishSession.disabled =
+    Boolean(current) ||
     busy ||
-    pendingConfirm ||
     sessionClosed ||
-    state !== 'dashboard' ||
     !sessionClaimed ||
-    !canCompleteDocumentSession(completedSlots);
+    !canCompleteDocumentSession(confirmableSlots, documentSetVersion);
+}
+
+function advanceWizard() {
+  if (busy || pendingConfirm || sessionClosed || !sessionClaimed) return;
+  const current = currentWizardDocument();
+  if (
+    current &&
+    documentScanStatus(current, completedSlots) === 'in-progress'
+  ) {
+    // A confirmed front side may already be present at the encrypted relay.
+    // Leave this document out of the final confirmation without forgetting
+    // the uploaded front. If the applicant returns during this session, only
+    // the back still has to be added; the relay never has to overwrite a side.
+    if (current.id !== 'health-card') return;
+    deferredDocumentIds.add(current.id);
+  }
+  wizardIndex = Math.min(wizardIndex + 1, availableDocuments().length);
+  selectedDocumentIds.clear();
+  selectionLocked = false;
+  showDashboard();
+}
+
+function chooseWizardCamera() {
+  const current = currentWizardDocument();
+  if (!current || busy || !sessionClaimed || sessionClosed || pendingConfirm)
+    return;
+  setWizardFileSourcesOpen(false);
+  if (current.id === 'passport-photo') {
+    elements.wizardSelfieInput.value = '';
+    elements.wizardSelfieInput.click();
+    return;
+  }
+  if (selectionLocked) openDocument(current.id);
+  else startDocument(current.id);
+}
+
+function setWizardFileSourcesOpen(open) {
+  wizardFileSourcesOpen = open;
+  elements.wizardFileSources.hidden = !open;
+  elements.wizardFile.setAttribute('aria-expanded', String(open));
+}
+
+function chooseWizardFileUpload() {
+  if (busy || !sessionClaimed || sessionClosed || pendingConfirm) return;
+  const open = !wizardFileSourcesOpen;
+  setWizardFileSourcesOpen(open);
+  if (open) {
+    // Hide the comparatively expensive first PDF.js import behind the time in
+    // which the applicant chooses a source and a file.
+    void preloadPhoneFileRenderer().catch(() => {});
+    elements.wizardFileDocuments.focus({ preventScroll: true });
+  }
+}
+
+async function chooseWizardDocumentFile() {
+  if (busy || !sessionClaimed || sessionClosed || pendingConfirm) return;
+  setWizardFileSourcesOpen(false);
+  elements.dashboardStatus.textContent = '';
+  // System document picker (Downloads, Bilder …) without "Kamera" where the
+  // browser supports it (Chrome on Android); otherwise the classic input.
+  let files;
+  try {
+    files = await pickPhoneFiles({ multiple: false });
+  } catch (error) {
+    elements.dashboardStatus.textContent =
+      error instanceof Error ? error.message : 'Bitte erneut versuchen.';
+    return;
+  }
+  if (files === null) {
+    elements.wizardFileInput.click();
+    return;
+  }
+  if (files.length) await applyWizardFile({ files, value: '' });
+}
+
+function chooseWizardMediaFile() {
+  if (busy || !sessionClaimed || sessionClosed || pendingConfirm) return;
+  setWizardFileSourcesOpen(false);
+  elements.dashboardStatus.textContent = '';
+  elements.wizardMediaInput.value = '';
+  elements.wizardMediaInput.click();
+}
+
+async function applyWizardFile(input) {
+  const file = input.files?.[0];
+  input.value = '';
+  const current = currentWizardDocument();
+  if (
+    !file ||
+    !current ||
+    busy ||
+    !sessionClaimed ||
+    pendingConfirm ||
+    sessionClosed
+  )
+    return;
+  const targetSlot = fileUploadSlot(
+    alreadyAvailableDocumentIds.has(current.id) ? null : current,
+    completedSlots,
+    identitySlotOptions(current),
+  );
+  if (!targetSlot) return;
+  if (
+    targetSlot === 'passport-photo' &&
+    !file.type.startsWith('image/') &&
+    !/\.(jpe?g|png|webp|heic|heif)$/iu.test(file.name)
+  ) {
+    elements.dashboardStatus.textContent =
+      'Bitte für das Passbild ein Foto auswählen.';
+    return;
+  }
+  busy = true;
+  elements.app.setAttribute('aria-busy', 'true');
+  elements.dashboardStatus.textContent = '';
+  renderDashboard();
+  let result = null;
+  try {
+    const targetProfile = profileForSlot(targetSlot);
+    result = await renderPhoneFile(file, {
+      slot: targetSlot,
+      aspectRatio: targetProfile.aspectRatio,
+      pageNumber: Math.max(1, current.slots.indexOf(targetSlot) + 1),
+      sourceAspectRange: targetProfile.sourceAspectRange ?? null,
+    });
+    if (sessionClosed) {
+      result.bytes.fill(0);
+      result.pdfBytes?.fill(0);
+      return;
+    }
+    clearAcceptedCapture();
+    selectedDocumentIds.clear();
+    selectedDocumentIds.add(current.id);
+    selectionLocked = true;
+    side = targetSlot;
+    applyProfileVisuals();
+    elements.dashboard.hidden = true;
+    showCaptureReview(result, wizardFileConsentCopy(targetSlot, result));
+    result = null;
+  } catch (error) {
+    if (!sessionClosed)
+      elements.dashboardStatus.textContent =
+        error?.message || 'Die Datei konnte nicht geöffnet werden.';
+  } finally {
+    result?.bytes?.fill(0);
+    result?.pdfBytes?.fill(0);
+    busy = false;
+    elements.app.setAttribute('aria-busy', 'false');
+    if (state === 'dashboard') renderDashboard();
+    updateReviewControls();
+  }
+}
+
+// A multi-page PDF shows only its first page, but the whole file is
+// transferred; the consent names exactly that document.
+function wizardFileConsentCopy(slot, result) {
+  if (result?.pdfBytes && slot === 'resume')
+    return 'Die erste PDF-Seite wird als Vorschau angezeigt. Bitte bestätigen Sie die Übertragung des vollständigen Lebenslaufs.';
+  if (result?.pdfBytes && slot === 'police-certificate')
+    return 'Die erste PDF-Seite wird als Vorschau angezeigt. Bitte bestätigen Sie die Übertragung des vollständigen Führungszeugnisses.';
+  if (result?.pdfBytes && isIdentityDocumentSlot(slot))
+    return 'Die erste PDF-Seite wird als Vorschau angezeigt. Bitte bestätigen Sie die Übertragung des vollständigen Ausweisdokuments.';
+  if (
+    result?.pdfBytes &&
+    (slot === 'registration-certificate' ||
+      isRegistrationCertificateSlot(slot) ||
+      slot === 'social-security-number' ||
+      slot === 'tax-number' ||
+      slot === 'health-insurance-document' ||
+      slot === 'bank-proof' ||
+      isQualificationCertificateSlot(slot))
+  )
+    return 'Die erste PDF-Seite wird als Vorschau angezeigt. Bitte bestätigen Sie die Übertragung des vollständigen Dokuments.';
+  if (slot === 'bank-proof')
+    return 'Bitte prüfen Sie, ob Name und IBAN vollständig und gut lesbar sind.';
+  return 'Bitte prüfen Sie, ob das Dokument vollständig und gut lesbar ist.';
 }
 
 function showDashboard(direction = 'forward') {
   stopCamera();
+  setCameraViewportMode(false);
   clearCaptureProcessing();
   void requestNaturalPresentation();
   clearTaxIdEntry();
   elements.loading.hidden = true;
+  elements.identity.hidden = true;
   elements.cameraStage.hidden = true;
   elements.review.hidden = true;
   elements.taxIdStage.hidden = true;
@@ -1875,45 +3539,72 @@ function showDashboard(direction = 'forward') {
   elements.dashboardTitle.focus({ preventScroll: true });
 }
 
-function showTaxIdStage(direction = 'forward') {
+function configureNumberEntryForm(profile) {
+  elements.taxIdTitle.textContent = profile.title;
+  elements.taxIdInputLabel.textContent = profile.label;
+  elements.taxIdInput.inputMode = profile.inputMode;
+  elements.taxIdInput.maxLength = profile.maxLength;
+  elements.taxIdInput.setAttribute('autocapitalize', profile.autocapitalize);
+  elements.taxIdInput.placeholder = profile.placeholder || '';
+}
+
+function showNumberEntryStage(
+  direction = 'forward',
+  { inputOnly = side !== 'tax-id' } = {},
+) {
+  const profile = numberEntryProfile();
+  if (!profile) {
+    showDashboard('backward');
+    return;
+  }
   stopCamera();
+  setCameraViewportMode(false);
   clearCaptureProcessing();
   clearTaxIdEntry();
+  configureNumberEntryForm(profile);
   elements.dashboard.hidden = true;
   elements.cameraStage.hidden = true;
   elements.review.hidden = true;
   elements.taxIdStage.hidden = false;
-  elements.taxIdMethods.hidden = false;
-  elements.taxIdForm.hidden = true;
-  state = 'tax-id-method';
+  elements.taxIdTitle.parentElement.hidden = inputOnly;
+  elements.taxIdMethods.hidden = inputOnly;
+  elements.taxIdForm.hidden = !inputOnly;
+  state = inputOnly ? 'number-entry' : 'tax-id-method';
   elements.app.setAttribute('aria-busy', 'false');
   animateViewIn(elements.taxIdStage, direction);
-  elements.taxIdTitle.focus({ preventScroll: true });
+  (inputOnly ? elements.taxIdInput : elements.taxIdTitle).focus({
+    preventScroll: true,
+  });
 }
 
-function backFromTaxIdStage() {
+function backFromNumberEntryStage() {
   if (busy || pendingConfirm || sessionClosed) return;
   selectedDocumentIds.clear();
   selectionLocked = false;
   showDashboard('backward');
 }
 
-function showTaxIdInput() {
+function showNumberEntryInput() {
   if (busy || pendingConfirm || sessionClosed) return;
+  const profile = numberEntryProfile();
+  if (!profile) return;
+  configureNumberEntryForm(profile);
   elements.taxIdMethods.hidden = true;
   elements.taxIdForm.hidden = false;
+  state = 'number-entry';
   animateViewIn(elements.taxIdForm, 'forward', true);
   elements.taxIdInput.focus({ preventScroll: true });
 }
 
-async function submitTypedTaxId(event) {
+async function submitTypedNumber(event) {
   event.preventDefault();
   if (busy || pendingConfirm || sessionClosed) return;
-  const normalized = normalizeTaxId(elements.taxIdInput.value);
-  if (!normalized || !isPlausibleTaxId(normalized)) {
+  const profile = numberEntryProfile();
+  if (!profile) return;
+  const normalized = profile.normalize(elements.taxIdInput.value);
+  if (!normalized || !profile.validate(normalized)) {
     elements.taxIdInput.setAttribute('aria-invalid', 'true');
-    elements.taxIdError.textContent =
-      'Diese Steueridentifikationsnummer ist nicht gültig. Bitte prüfen Sie die 11 Ziffern.';
+    elements.taxIdError.textContent = profile.error;
     elements.taxIdInput.focus({ preventScroll: true });
     return;
   }
@@ -1922,19 +3613,15 @@ async function submitTypedTaxId(event) {
   elements.taxIdError.textContent = '';
   elements.app.setAttribute('aria-busy', 'true');
   try {
-    side = 'tax-id';
     applyProfileVisuals();
-    const result = await renderTypedTaxId(normalized);
+    const result = await renderTypedNumber(profile, normalized);
     clearTaxIdEntry();
-    showCaptureReview(
-      result,
-      'Steueridentifikationsnummer auf Richtigkeit geprüft.',
-    );
+    showCaptureReview(result, `${profile.title} auf Richtigkeit geprüft.`);
   } catch (error) {
     elements.taxIdError.textContent =
       error instanceof Error
         ? error.message
-        : 'Die Steueridentifikationsnummer konnte nicht vorbereitet werden.';
+        : `${profile.title} konnte nicht vorbereitet werden.`;
   } finally {
     busy = false;
     elements.taxIdSubmit.disabled = false;
@@ -1990,14 +3677,8 @@ function openDocument(documentId) {
     (candidate) => candidate.id === documentId,
   );
   if (!documentDefinition) return;
-  const nextSlot = nextDocumentSlot(documentDefinition, completedSlots);
+  const nextSlot = cameraTargetSlot(documentDefinition);
   if (!nextSlot) return;
-  if (nextSlot === 'tax-id') {
-    side = nextSlot;
-    applyProfileVisuals();
-    showTaxIdStage();
-    return;
-  }
   side = nextSlot;
   applyProfileVisuals();
   elements.dashboard.hidden = true;
@@ -2006,6 +3687,7 @@ function openDocument(documentId) {
   elements.cameraStage.hidden = false;
   elements.backToDashboard.hidden = false;
   state = 'scanning';
+  setCameraViewportMode(true);
   setGuide(false);
   setCameraMessage(
     'Kamera wird geöffnet …',
@@ -2016,14 +3698,39 @@ function openDocument(documentId) {
   void requestCamera();
 }
 
+function startNumberEntry(documentId) {
+  if (
+    busy ||
+    pendingConfirm ||
+    sessionClosed ||
+    protocolVersion !== '2' ||
+    captureMode !== 'documents-v2'
+  ) {
+    return;
+  }
+  const documentDefinition = availableDocuments().find(
+    (candidate) => candidate.id === documentId,
+  );
+  const nextSlot = documentDefinition
+    ? nextDocumentSlot(documentDefinition, completedSlots)
+    : null;
+  if (!documentDefinition || !nextSlot || !numberEntryProfile(nextSlot)) return;
+  selectedDocumentIds.clear();
+  selectedDocumentIds.add(documentId);
+  selectionLocked = true;
+  side = nextSlot;
+  applyProfileVisuals();
+  renderDashboard();
+  showNumberEntryStage('forward', { inputOnly: true });
+}
+
 function startDocument(documentId, pressedCard = null) {
   if (
     busy ||
     pendingConfirm ||
     sessionClosed ||
     protocolVersion !== '2' ||
-    captureMode !== 'documents-v2' ||
-    selectionLocked
+    captureMode !== 'documents-v2'
   ) {
     return;
   }
@@ -2031,14 +3738,15 @@ function startDocument(documentId, pressedCard = null) {
     (candidate) => candidate.id === documentId,
   );
   const firstSlot = documentDefinition
-    ? nextDocumentSlot(documentDefinition, completedSlots)
+    ? cameraTargetSlot(documentDefinition)
     : null;
   if (!documentDefinition || !firstSlot) return;
   selectedDocumentIds.clear();
   selectedDocumentIds.add(documentId);
   selectionLocked = true;
   renderDashboard();
-  if (firstSlot !== 'tax-id') void requestLandscapeCameraPresentation();
+  setCameraViewportMode(true);
+  void requestNaturalPresentation();
   if (
     pressedCard &&
     typeof requestAnimationFrame === 'function' &&
@@ -2094,7 +3802,7 @@ function resumeSelectedDocumentAfterClaim() {
     showDashboard();
     return;
   }
-  const nextSlot = nextDocumentSlot(activeDocument, completedSlots);
+  const nextSlot = cameraTargetSlot(activeDocument);
   if (!nextSlot) {
     selectedDocumentIds.clear();
     selectionLocked = false;
@@ -2103,13 +3811,13 @@ function resumeSelectedDocumentAfterClaim() {
   }
   side = nextSlot;
   applyProfileVisuals();
-  if (nextSlot === 'tax-id') showTaxIdStage();
-  else resumeOrRequestCamera();
+  resumeOrRequestCamera();
 }
 
 function resumeOrRequestCamera() {
   if (sessionClosed) return;
-  void requestLandscapeCameraPresentation();
+  setCameraViewportMode(true);
+  void requestNaturalPresentation();
   state = 'scanning';
   if (mediaStream) {
     if (updatePhoneOrientation()) beginAnalysis();
@@ -2123,36 +3831,48 @@ function resumeOrRequestCamera() {
   if (document.visibilityState === 'visible') void requestCamera();
 }
 
-async function captureAutomatically() {
-  if (state !== 'scanning' || busy || sessionClosed) return;
-  state = 'capturing';
-  stopAnalysis({ cancelRecognition: false });
-  setGuide(true);
-  elements.countdown.textContent = '';
-  setCameraMessage(
-    activeProfile().instruction,
-    'Bitte stillhalten. Dokument wird geprüft …',
-  );
+async function capturePhoto({ automatic = false } = {}) {
+  if (state !== 'scanning' || busy || sessionClosed || !mediaStream) return;
+  const profile = activeProfile();
+  if (profile.autoScan && automatic && !documentAutoCaptureState.ready) {
+    automaticCapturePending = false;
+    return;
+  }
+  if (profile.autoScan && !latestDocumentDetection) {
+    latestDocumentDetection = currentDocumentGuideDetection();
+    if (!latestDocumentDetection) {
+      automaticCapturePending = false;
+      return;
+    }
+  }
+  const guideWasGreen =
+    profile.autoScan && documentAutoCaptureState.ready === true;
   let frozenCapture = null;
   let captureHandedOff = false;
   let captureConfirmed = false;
   try {
-    frozenCapture = freezeGuidedVideoFrame();
+    frozenCapture = freezeGuidedVideoFrame(guideWasGreen);
     if (!frozenCapture) {
-      state = 'scanning';
-      setGuide(false);
+      automaticCapturePending = false;
       setCameraMessage(
         'Kamerabild noch nicht bereit.',
-        'Bitte das Dokument weiter im Rahmen halten.',
+        profile.autoScan
+          ? 'Kamera ruhig über das Dokument halten.'
+          : 'Bitte erneut versuchen.',
       );
-      resumeOrRequestCamera();
       return;
     }
 
-    // From this exact boundary onward the vibration means that real pixels
-    // have been frozen. Close the live camera immediately; OCR may continue
-    // for a while, but the applicant must never see a live feed afterward.
+    state = 'capturing';
     triggerCaptureFeedback();
+    stopAnalysis({ cancelRecognition: false });
+    elements.countdown.textContent = '';
+    setCameraMessage(profile.instruction, 'Scan wird erstellt …');
+
+    // From this exact boundary onward the vibration means that real pixels
+    // have been frozen. Close the live camera immediately; the post-capture
+    // checks may continue for a while, but the applicant must never see a
+    // live feed afterward.
     captureConfirmed = true;
     stopCamera({ cancelRecognition: false });
     const capturedCameraGeneration = cameraGeneration;
@@ -2170,17 +3890,28 @@ async function captureAutomatically() {
       capturedCameraGeneration,
     );
     if (sessionClosed || state !== 'capturing') return;
-    if (!result.quality.accepted) {
+    if (
+      !(result?.blob instanceof Blob) ||
+      !(result?.bytes instanceof Uint8Array)
+    ) {
       showCaptureFailure(
-        `${result.quality.message || 'Die Aufnahme ist nicht eindeutig lesbar.'} Bitte neu aufnehmen.`,
+        'Die Aufnahme konnte technisch nicht gespeichert werden. Bitte neu aufnehmen.',
       );
       return;
     }
+    if (!result.quality?.accepted) {
+      result.quality = {
+        accepted: true,
+        status: 'accepted-for-review',
+      };
+    }
+    if (result.slot && result.slot !== side) {
+      side = result.slot;
+      applyProfileVisuals();
+    }
     showCaptureReview(
       result,
-      result.quality.status === 'accepted-with-glare'
-        ? result.quality.message
-        : 'Angaben lesbar – Dokumentenkopie bestätigen.',
+      'Bitte prüfen Sie die Aufnahme und bestätigen Sie die Dokumentenkopie.',
     );
   } catch (error) {
     if (sessionClosed || state !== 'capturing') return;
@@ -2189,7 +3920,7 @@ async function captureAutomatically() {
       setGuide(false);
       setCameraMessage(
         'Kamerabild noch nicht bereit.',
-        'Bitte das Dokument weiter im Rahmen halten.',
+        'Kamera ruhig über das Dokument halten.',
       );
       resumeOrRequestCamera();
       return;
@@ -2200,6 +3931,7 @@ async function captureAutomatically() {
         : 'Die Aufnahme konnte nicht geprüft werden. Bitte neu aufnehmen.',
     );
   } finally {
+    automaticCapturePending = false;
     if (frozenCapture && !captureHandedOff) frozenCapture.still.close();
   }
 }
@@ -2216,9 +3948,17 @@ function updateReviewControls() {
   elements.consent.disabled = busy || Boolean(retryPayload || pendingConfirm);
 }
 
-async function transferPreparedPayload(prepared) {
-  setProgress(0);
-  elements.reviewStatus.textContent = 'Sichere Übertragung …';
+async function transferPreparedPayload(
+  prepared,
+  ui = {
+    status: (text) => {
+      elements.reviewStatus.textContent = text;
+    },
+    progress: setProgress,
+  },
+) {
+  ui.progress(0);
+  ui.status('');
   await uploadChunksConcurrently(
     prepared.chunks,
     async (index, chunkBase64) => {
@@ -2243,12 +3983,13 @@ async function transferPreparedPayload(prepared) {
     {
       maxConcurrency: UPLOAD_CONCURRENCY,
       onProgress: (completed, total) => {
-        setProgress((completed / total) * 90);
+        ui.progress((completed / total) * 90);
       },
     },
   );
-  elements.reviewStatus.textContent = 'Übertragung wird abgeschlossen …';
-  setProgress(90);
+  // Finalize is a required integrity check, not a second user-facing phase.
+  // Keep one continuous upload status instead of looking like an extra wait.
+  ui.progress(90);
   for (let attempt = 0; attempt < MAX_FINALIZE_ATTEMPTS; attempt += 1) {
     const response = await callRelayWithRecovery(
       endpoint,
@@ -2261,7 +4002,7 @@ async function transferPreparedPayload(prepared) {
       },
     );
     if (response.status === 'finalized') {
-      setProgress(100);
+      ui.progress(100);
       return;
     }
     if (
@@ -2270,7 +4011,7 @@ async function transferPreparedPayload(prepared) {
       response.missingIndices.length < 1
     ) {
       throw new RelayError(
-        'Der sichere Dienst hat einen unerwarteten Status geliefert.',
+        'Der Dienst hat einen unerwarteten Status geliefert.',
         false,
         'invalid-response',
       );
@@ -2286,7 +4027,7 @@ async function transferPreparedPayload(prepared) {
       )
     ) {
       throw new RelayError(
-        'Der sichere Dienst hat einen unerwarteten Status geliefert.',
+        'Der Dienst hat einen unerwarteten Status geliefert.',
         false,
         'invalid-response',
       );
@@ -2324,13 +4065,20 @@ async function transferPreparedPayload(prepared) {
   }
 }
 
+function prepareCapturePayload(options) {
+  if (payloadTransport === PLAIN_CAPTURE_TRANSPORT) {
+    return preparePlainCapture(options);
+  }
+  return prepareEncryptedCapture({ key: encryptionKey, ...options });
+}
+
 async function confirmCompletedSession() {
   const request = {
     sessionId,
     phoneSession,
   };
   if (protocolVersion === '2') {
-    request.slots = [...completedSlots].sort((left, right) =>
+    request.slots = confirmableCompletedSlots().sort((left, right) =>
       left.localeCompare(right),
     );
   }
@@ -2346,7 +4094,7 @@ async function confirmCompletedSession() {
   );
   if (response.status !== 'ready') {
     throw new RelayError(
-      'Der sichere Dienst hat einen unerwarteten Status geliefert.',
+      'Der Dienst hat einen unerwarteten Status geliefert.',
       false,
       'invalid-response',
     );
@@ -2356,32 +4104,18 @@ async function confirmCompletedSession() {
 
 function advanceAfterFinalizedDocumentSlot(finalizedSide) {
   completedSlots.add(finalizedSide);
-  const planStep = nextSelectedPlanStep(
-    selectedDocumentIds,
-    completedSlots,
-    finalizedSide,
-  );
-  if (planStep.kind === 'capture') {
-    clearAcceptedCapture();
-    clearCaptureProcessing();
-    side = planStep.slot;
-    applyProfileVisuals();
-    elements.review.hidden = true;
-    elements.cameraStage.hidden = false;
-    state = 'scanning';
-    elements.app.setAttribute('aria-busy', 'false');
-    animateViewIn(elements.cameraStage, 'forward');
-    elements.cameraStage.focus({ preventScroll: true });
-    resumeOrRequestCamera();
-    return;
+  const current = currentWizardDocument();
+  if (
+    current?.id === 'health-card' &&
+    documentScanStatus(current, completedSlots) === 'complete'
+  ) {
+    deferredDocumentIds.delete(current.id);
   }
-  if (planStep.kind !== 'dashboard') {
-    throw new Error('Der ausgewählte Scanplan ist ungültig.');
-  }
+  if (current && !nextDocumentSlot(current, completedSlots)) wizardIndex += 1;
   clearAcceptedCapture();
   selectedDocumentIds.clear();
   selectionLocked = false;
-  showDashboard('backward');
+  showDashboard();
 }
 
 async function useCapture() {
@@ -2395,18 +4129,11 @@ async function useCapture() {
   }
   busy = true;
   updateReviewControls();
+  // The bar is the only sign of life while the scan travels to the relay
+  // (several seconds on mobile data); without it the screen looks frozen.
+  if (!pendingConfirm) setProgress(0);
   elements.uploadProgress.hidden = pendingConfirm;
-  if (pendingConfirm) {
-    elements.reviewStatus.textContent = 'Abschluss wird bestätigt …';
-    elements.useCapture.textContent = 'Wird bestätigt …';
-  } else if (retryPayload) {
-    elements.reviewStatus.textContent = 'Sichere Übertragung …';
-    elements.useCapture.textContent = 'Wird übertragen …';
-  } else {
-    elements.reviewStatus.textContent =
-      'Aufnahme wird auf diesem Handy verschlüsselt …';
-    elements.useCapture.textContent = 'Wird verschlüsselt …';
-  }
+  elements.reviewStatus.textContent = '';
   try {
     if (pendingConfirm) {
       await confirmCompletedSession();
@@ -2414,21 +4141,26 @@ async function useCapture() {
       return;
     }
     if (!retryPayload) {
-      retryPayload = await prepareEncryptedCapture({
-        key: encryptionKey,
+      retryPayload = await prepareCapturePayload({
         sessionId,
         phoneSession,
         side,
         protocolVersion,
         jpegBytes: acceptedCapture.bytes,
+        pdfBytes: acceptedCapture.pdfBytes,
         width: acceptedCapture.width,
         height: acceptedCapture.height,
       });
       acceptedCapture.bytes = null;
     }
-    elements.useCapture.textContent = 'Wird übertragen …';
     await transferPreparedPayload(retryPayload);
     const finalizedSide = retryPayload.side;
+    if (
+      acceptedCapture?.singleSidedIdentityPage === true &&
+      isIdentityDocumentSlot(finalizedSide)
+    ) {
+      singleSidedIdentitySlots.add(finalizedSide);
+    }
     if (protocolVersion === '2') {
       rememberCompletedCapturePreview(finalizedSide);
     }
@@ -2451,15 +4183,31 @@ async function useCapture() {
       return;
     }
     pendingConfirm = true;
-    elements.useCapture.textContent = 'Wird bestätigt …';
     elements.uploadProgress.hidden = true;
-    elements.reviewStatus.textContent = 'Abschluss wird bestätigt …';
+    elements.reviewStatus.textContent = '';
     await confirmCompletedSession();
     completeSession();
   } catch (error) {
     if (sessionClosed) return;
     if (error instanceof RelayError && !error.retryable) {
       fail(error.message);
+      return;
+    }
+    if (!retryPayload && !pendingConfirm && acceptedCapture?.fromFile) {
+      clearAcceptedCapture();
+      selectedDocumentIds.clear();
+      selectionLocked = false;
+      showDashboard('backward');
+      elements.dashboardStatus.textContent =
+        error?.message || 'Bitte die Datei erneut auswählen.';
+      return;
+    }
+    if (!retryPayload && !pendingConfirm && acceptedCapture?.fromTypedNumber) {
+      clearAcceptedCapture();
+      elements.review.hidden = true;
+      showNumberEntryStage('backward', { inputOnly: true });
+      elements.taxIdError.textContent =
+        error?.message || 'Bitte die Nummer erneut eingeben.';
       return;
     }
     if (!retryPayload && !pendingConfirm) {
@@ -2477,7 +4225,7 @@ async function useCapture() {
     elements.reviewStatus.textContent =
       error instanceof Error
         ? error.message
-        : 'Die sichere Übertragung wurde unterbrochen.';
+        : 'Die Übertragung wurde unterbrochen.';
     elements.useCapture.textContent = pendingConfirm
       ? 'Abschluss erneut bestätigen'
       : 'Übertragung erneut versuchen';
@@ -2492,26 +4240,24 @@ async function useCapture() {
 async function finishDocumentSession() {
   if (
     busy ||
-    pendingConfirm ||
     sessionClosed ||
     state !== 'dashboard' ||
     !sessionClaimed ||
     protocolVersion !== '2' ||
     captureMode !== 'documents-v2' ||
-    !canCompleteDocumentSession(completedSlots)
+    !canCompleteDocumentSession(confirmableCompletedSlots(), documentSetVersion)
   ) {
     return;
   }
 
   busy = true;
   pendingConfirm = true;
-  elements.dashboardStatus.textContent = 'Übertragung wird abgeschlossen …';
-  elements.finishSession.textContent = 'Wird abgeschlossen …';
+  elements.dashboardStatus.textContent = '';
   renderDashboard();
 
   try {
     await confirmCompletedSession();
-    completeSession(true);
+    completeSession();
   } catch (error) {
     if (sessionClosed) return;
     if (error instanceof RelayError && !error.retryable) {
@@ -2535,14 +4281,37 @@ async function finishDocumentSession() {
 
 function repeatCapture() {
   if (busy || retryPayload || pendingConfirm || sessionClosed) return;
+  if (acceptedCapture?.fromFile) {
+    clearAcceptedCapture();
+    selectedDocumentIds.clear();
+    selectionLocked = false;
+    showDashboard('backward');
+    return;
+  }
+  const repeatedTypedNumber = acceptedCapture?.fromTypedNumber === true;
   clearAcceptedCapture();
   clearCaptureProcessing();
   elements.review.hidden = true;
-  if (side === 'tax-id') {
-    showTaxIdStage('backward');
+  if (repeatedTypedNumber) {
+    showNumberEntryStage('backward', { inputOnly: true });
     return;
   }
+  if (side === 'tax-id') {
+    showNumberEntryStage('backward');
+    return;
+  }
+  // A health or bank scan may have been stored as the document page; the
+  // next attempt starts on the card again and is decided by shape anew.
+  const current = currentWizardDocument();
+  if (current?.alternativeSlots?.length && documentAcceptsSlot(current, side)) {
+    const cameraSlot = cameraTargetSlot(current);
+    if (cameraSlot && cameraSlot !== side) {
+      side = cameraSlot;
+      applyProfileVisuals();
+    }
+  }
   elements.cameraStage.hidden = false;
+  setCameraViewportMode(true);
   elements.app.setAttribute('aria-busy', 'false');
   animateViewIn(elements.cameraStage, 'backward');
   if (mediaStream) beginAnalysis();
@@ -2551,6 +4320,8 @@ function repeatCapture() {
 
 function completeSession(returnToDashboard = false) {
   stopCamera();
+  disposeDocumentDetector();
+  setCameraViewportMode(false);
   clearCaptureProcessing();
   void disposeDocumentRecognizer();
   clearScannerResumeCapsule();
@@ -2558,12 +4329,15 @@ function completeSession(returnToDashboard = false) {
   expiryTimer = 0;
   clearRetryPayload();
   clearAcceptedCapture();
+  clearIdentityCapture();
   encryptionKey = null;
+  payloadTransport = 'encrypted-v1';
   phoneSession = '';
   sessionId = '';
   endpoint = '';
   sessionClosed = true;
   elements.loading.hidden = true;
+  elements.identity.hidden = true;
   elements.cameraStage.hidden = true;
   elements.captureProcessing.hidden = true;
   elements.review.hidden = true;
@@ -2579,7 +4353,7 @@ function completeSession(returnToDashboard = false) {
     state = 'dashboard-complete';
     elements.complete.hidden = true;
     elements.dashboard.hidden = false;
-    elements.dashboardStatus.textContent = 'Übertragung abgeschlossen.';
+    elements.dashboardStatus.textContent = '';
     elements.finishSession.textContent = 'Abgeschlossen';
     renderDashboard();
     animateViewIn(elements.dashboard, 'backward');
@@ -2591,6 +4365,488 @@ function completeSession(returnToDashboard = false) {
   elements.complete.hidden = false;
   animateViewIn(elements.complete, 'forward');
   elements.complete.focus({ preventScroll: true });
+}
+
+// ---------------------------------------------------------------------------
+// Simplified identity capture (document set 5)
+//
+// Only two entry points: "Jetzt scannen" opens the phone's own camera app and
+// "Hochladen" picks one or two files (photos or a PDF). Both feed the same
+// local renderer. Nothing is uploaded before "Abschließen", because a relay
+// slot cannot be replaced once it has been finalized.
+// ---------------------------------------------------------------------------
+
+function isIdentityOnlySession() {
+  return (
+    protocolVersion === '2' &&
+    documentSetVersion === IDENTITY_ONLY_DOCUMENT_SET_VERSION
+  );
+}
+
+function releaseIdentityPage(page) {
+  if (!page) return;
+  page.bytes?.fill(0);
+  page.bytes = null;
+  if (page.url) URL.revokeObjectURL(page.url);
+  page.url = '';
+  page.file = null;
+}
+
+function clearIdentityCapture() {
+  releaseIdentityPage(identitySides.front);
+  releaseIdentityPage(identitySides.back);
+  identitySides.front = null;
+  identitySides.back = null;
+  identitySingleSided = false;
+  for (const prepared of identityPrepared.values()) {
+    disposePreparedCapture(prepared);
+  }
+  identityPrepared.clear();
+  if (elements.identityFrontImage) {
+    elements.identityFrontImage.removeAttribute('src');
+  }
+  if (elements.identityBackImage) {
+    elements.identityBackImage.removeAttribute('src');
+  }
+}
+
+function identityProgressState() {
+  const finalized = identityCaptureStateFromSlots(completedSlots);
+  const singleSided = identitySingleSided || finalized.singleSided;
+  return {
+    singleSided,
+    finalized,
+    hasFront: Boolean(identitySides.front) || finalized.frontDone,
+    hasBack: Boolean(identitySides.back) || finalized.backDone,
+  };
+}
+
+function nextIdentitySide() {
+  return nextIdentityCaptureSide(identityProgressState());
+}
+
+function setIdentityProgress(percent) {
+  elements.identityProgress.firstElementChild.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+}
+
+function renderIdentityPreview(page, zoom, image, placeholder, uploadedText) {
+  if (page?.url) {
+    image.src = page.url;
+    zoom.hidden = false;
+    zoom.disabled = busy;
+    placeholder.hidden = true;
+    return;
+  }
+  image.removeAttribute('src');
+  zoom.hidden = true;
+  placeholder.hidden = false;
+  placeholder.textContent = uploadedText;
+}
+
+// A multi-page PDF (e.g. passport scan) may have filled the back side from
+// the same file automatically; the applicant can still declare it one-sided.
+function identityBackCameFromFrontFile() {
+  return Boolean(
+    identitySides.front?.file &&
+    identitySides.back?.file === identitySides.front.file,
+  );
+}
+
+function renderIdentity() {
+  const progress = identityProgressState();
+  const next = nextIdentityCaptureSide(progress);
+  const locked = busy || !sessionClaimed || sessionClosed;
+  const uploadStarted = completedSlots.size > 0 || identityPrepared.size > 0;
+  const hasLocalPage = Boolean(identitySides.front || identitySides.back);
+
+  if (next === 'front') {
+    elements.identityTitle.textContent = 'Ausweis erfassen';
+    elements.identityInstruction.textContent =
+      'Personalausweis: Vorderseite. Reisepass: Seite mit Foto. Bitte scannen oder hochladen.';
+  } else if (next === 'back') {
+    elements.identityTitle.textContent = 'Jetzt die Rückseite';
+    elements.identityInstruction.textContent =
+      'Ausweis umdrehen und die Rückseite scannen oder hochladen.';
+  } else {
+    elements.identityTitle.textContent = 'Bitte prüfen';
+    elements.identityInstruction.textContent =
+      'Sind alle Angaben gut lesbar? Dann auf „Abschließen“ tippen.';
+  }
+
+  elements.identityPreviews.hidden = !progress.hasFront && !progress.hasBack;
+  elements.identityFrontCaption.textContent = progress.singleSided
+    ? 'Datenseite'
+    : 'Vorderseite';
+  elements.identityFrontZoom.setAttribute(
+    'aria-label',
+    `${progress.singleSided ? 'Datenseite' : 'Vorderseite'} groß ansehen`,
+  );
+  renderIdentityPreview(
+    identitySides.front,
+    elements.identityFrontZoom,
+    elements.identityFrontImage,
+    elements.identityFrontPlaceholder,
+    progress.finalized.frontDone ? '' : 'Vorderseite fehlt noch',
+  );
+  elements.identityBackFigure.hidden = progress.singleSided;
+  renderIdentityPreview(
+    identitySides.back,
+    elements.identityBackZoom,
+    elements.identityBackImage,
+    elements.identityBackPlaceholder,
+    progress.finalized.backDone ? '' : 'Rückseite fehlt noch',
+  );
+  elements.identityZoomHint.hidden = !hasLocalPage;
+
+  elements.identityMethods.hidden = next === null;
+  elements.identityScan.disabled = locked;
+  elements.identityUpload.disabled = locked;
+  elements.identityNoBack.hidden =
+    uploadStarted ||
+    progress.singleSided ||
+    !(next === 'back' || identityBackCameFromFrontFile());
+  elements.identityNoBack.disabled = locked;
+
+  elements.identityFinish.hidden = next !== null;
+  elements.identityComplete.disabled = locked;
+  // Retaking is possible at every step until the upload starts, so a blurry
+  // front never has to be "used up" as the back side.
+  // Local pages that have not been prepared yet can always be retaken; sides
+  // the relay already finalized (e.g. after a reload) remain locked.
+  elements.identityRestart.hidden = identityPrepared.size > 0 || !hasLocalPage;
+  elements.identityRestart.disabled = locked;
+  if (!sessionClaimed && !sessionClosed && !busy) {
+    elements.identityStatus.textContent = 'Verbindung wird hergestellt …';
+  } else if (
+    sessionClaimed &&
+    elements.identityStatus.textContent === 'Verbindung wird hergestellt …'
+  ) {
+    elements.identityStatus.textContent = '';
+  }
+  if (!busy) {
+    elements.identityComplete.textContent = pendingConfirm
+      ? 'Abschluss erneut versuchen'
+      : identityPrepared.size > 0 || completedSlots.size > 0
+        ? 'Erneut versuchen'
+        : 'Abschließen';
+  }
+}
+
+function showIdentity(direction = 'forward') {
+  stopCamera();
+  clearCaptureProcessing();
+  void requestNaturalPresentation();
+  elements.loading.hidden = true;
+  elements.dashboard.hidden = true;
+  elements.cameraStage.hidden = true;
+  elements.review.hidden = true;
+  elements.taxIdStage.hidden = true;
+  elements.documentPreview.hidden = true;
+  elements.imagePreview.hidden = true;
+  elements.complete.hidden = true;
+  elements.identity.hidden = false;
+  if (!sessionClosed) elements.identityStatus.textContent = '';
+  state = 'identity';
+  elements.app.setAttribute('aria-busy', 'false');
+  renderIdentity();
+  animateViewIn(elements.identity, direction);
+  elements.identityTitle.focus({ preventScroll: true });
+}
+
+async function renderIdentityPage(
+  file,
+  { pageNumber = 1, singleSided = false } = {},
+) {
+  const rendered = await renderPhoneFile(file, {
+    slot: singleSided ? 'passport-data' : 'id-front',
+    aspectRatio: singleSided ? PASSPORT_ASPECT_RATIO : ID_CARD_ASPECT_RATIO,
+    pageNumber,
+    outputWidth: IDENTITY_CAPTURE_OUTPUT_WIDTH,
+    maxFileBytes: IDENTITY_CAPTURE_MAX_FILE_BYTES,
+    maxImagePixels: IDENTITY_CAPTURE_MAX_IMAGE_PIXELS,
+    background: IDENTITY_CAPTURE_BACKGROUND,
+    trimWhiteMargins: true,
+  });
+  return {
+    file,
+    pageNumber,
+    pageCount: rendered.pageCount ?? 1,
+    bytes: rendered.bytes,
+    width: rendered.width,
+    height: rendered.height,
+    url: URL.createObjectURL(rendered.blob),
+  };
+}
+
+function setIdentitySide(side, page) {
+  releaseIdentityPage(identitySides[side]);
+  identitySides[side] = page;
+}
+
+// The small previews are the applicant's only legibility check, so each one
+// opens the existing full-screen image view.
+function openIdentityPreview(side, focusTarget) {
+  const page = identitySides[side];
+  if (!page?.url || busy || state !== 'identity') return;
+  const label =
+    side === 'back'
+      ? 'Rückseite'
+      : identityProgressState().singleSided
+        ? 'Datenseite'
+        : 'Vorderseite';
+  expandedPreviewFocusTarget = focusTarget;
+  elements.imagePreviewTitle.textContent = `Ausweisdokument – ${label}`;
+  elements.imagePreviewImage.src = page.url;
+  elements.imagePreviewImage.alt = `${label} des Ausweisdokuments`;
+  elements.identity.inert = true;
+  elements.identity.setAttribute('aria-hidden', 'true');
+  elements.imagePreview.hidden = false;
+  elements.imagePreviewClose.focus({ preventScroll: true });
+}
+
+function canChangeIdentityCapture() {
+  return (
+    isIdentityOnlySession() &&
+    state === 'identity' &&
+    sessionClaimed &&
+    !sessionClosed &&
+    !busy &&
+    !pendingConfirm
+  );
+}
+
+function chooseIdentityCamera() {
+  if (!canChangeIdentityCapture() || !nextIdentitySide()) return;
+  elements.identityStatus.textContent = '';
+  elements.identityCameraInput.click();
+}
+
+async function chooseIdentityUpload() {
+  if (!canChangeIdentityCapture() || !nextIdentitySide()) return;
+  elements.identityStatus.textContent = '';
+  void preloadPhoneFileRenderer().catch(() => {});
+  // System document picker without "Kamera" where supported (Chrome on
+  // Android); otherwise the classic file input.
+  let files;
+  try {
+    files = await pickPhoneFiles({ multiple: true });
+  } catch (error) {
+    elements.identityStatus.textContent =
+      error instanceof Error ? error.message : 'Bitte erneut versuchen.';
+    return;
+  }
+  if (files === null) {
+    elements.identityFileInput.click();
+    return;
+  }
+  if (files.length) await addIdentityFiles({ files, value: '' });
+}
+
+async function addIdentityFiles(input) {
+  const files = Array.from(input.files || []).slice(0, 2);
+  input.value = '';
+  if (!files.length || !canChangeIdentityCapture()) return;
+
+  busy = true;
+  const stepBefore = nextIdentitySide();
+  elements.identityStatus.textContent = '';
+  renderIdentity();
+  try {
+    for (const file of files) {
+      const target = nextIdentitySide();
+      if (!target) break;
+      // For a PDF the page follows the side: page 1 front, page 2 back.
+      // renderPhoneFile clamps to the last page of shorter files.
+      const page = await renderIdentityPage(file, {
+        pageNumber: target === 'back' ? 2 : 1,
+        singleSided: identitySingleSided,
+      });
+      if (sessionClosed) {
+        releaseIdentityPage(page);
+        return;
+      }
+      setIdentitySide(target, page);
+      // A two-page PDF (e.g. a scanned card) fills the back side as well.
+      // Only when the PDF was the single choice; with two files the second
+      // one is the back side.
+      if (
+        files.length === 1 &&
+        target === 'front' &&
+        page.pageCount >= 2 &&
+        nextIdentitySide() === 'back'
+      ) {
+        const backPage = await renderIdentityPage(file, { pageNumber: 2 });
+        if (sessionClosed) {
+          releaseIdentityPage(backPage);
+          return;
+        }
+        setIdentitySide('back', backPage);
+      }
+    }
+    elements.identityStatus.textContent = '';
+  } catch (error) {
+    if (sessionClosed) return;
+    elements.identityStatus.textContent =
+      error instanceof Error && error.message
+        ? error.message
+        : 'Die Datei konnte nicht geöffnet werden. Bitte erneut versuchen.';
+  } finally {
+    busy = false;
+    if (!sessionClosed) {
+      renderIdentity();
+      // Move focus only when the step changed; on an error the status text
+      // must be announced and the focus stays on the button just used.
+      if (nextIdentitySide() !== stepBefore) {
+        elements.identityTitle.focus({ preventScroll: true });
+      }
+    }
+  }
+}
+
+async function useIdentityWithoutBack() {
+  const front = identitySides.front;
+  if (
+    !canChangeIdentityCapture() ||
+    !(nextIdentitySide() === 'back' || identityBackCameFromFrontFile()) ||
+    !front?.file ||
+    completedSlots.size > 0 ||
+    identityPrepared.size > 0
+  ) {
+    return;
+  }
+  busy = true;
+  const wasSingleSided = identitySingleSided;
+  elements.identityStatus.textContent = '';
+  renderIdentity();
+  try {
+    // A single-page document is transferred in the passport slot, whose
+    // relay contract expects the ID-3 aspect ratio.
+    const page = await renderIdentityPage(front.file, {
+      pageNumber: front.pageNumber,
+      singleSided: true,
+    });
+    if (sessionClosed) {
+      releaseIdentityPage(page);
+      return;
+    }
+    setIdentitySide('front', page);
+    // A back side auto-filled from page 2 of the same PDF is discarded.
+    setIdentitySide('back', null);
+    identitySingleSided = true;
+    elements.identityStatus.textContent = '';
+  } catch (error) {
+    if (sessionClosed) return;
+    elements.identityStatus.textContent =
+      error instanceof Error && error.message
+        ? error.message
+        : 'Bitte das Dokument erneut erfassen.';
+  } finally {
+    busy = false;
+    if (!sessionClosed) {
+      renderIdentity();
+      // The link just used is hidden now; announce the new step. On an error
+      // the status text is read out and focus stays where it was.
+      if (identitySingleSided && !wasSingleSided) {
+        elements.identityTitle.focus({ preventScroll: true });
+      }
+    }
+  }
+}
+
+function restartIdentityCapture() {
+  if (!canChangeIdentityCapture() || identityPrepared.size > 0) {
+    return;
+  }
+  clearIdentityCapture();
+  elements.identityStatus.textContent = '';
+  renderIdentity();
+  elements.identityTitle.focus({ preventScroll: true });
+}
+
+async function completeIdentityCapture() {
+  if (
+    busy ||
+    sessionClosed ||
+    !sessionClaimed ||
+    state !== 'identity' ||
+    !isIdentityOnlySession() ||
+    nextIdentitySide() !== null
+  ) {
+    return;
+  }
+  busy = true;
+  elements.identityProgress.hidden = false;
+  renderIdentity();
+
+  const slots = identityCaptureUploadSlots({
+    singleSided: identityProgressState().singleSided,
+  });
+  const pendingSlots = slots.filter((slot) => !completedSlots.has(slot));
+  try {
+    for (const [index, slot] of pendingSlots.entries()) {
+      let prepared = identityPrepared.get(slot);
+      if (!prepared) {
+        const page =
+          slot === 'id-back' ? identitySides.back : identitySides.front;
+        if (!page?.bytes) {
+          throw new RelayError(
+            'Eine Seite fehlt. Bitte am Laptop einen neuen QR-Code öffnen.',
+            false,
+            'missing-page',
+          );
+        }
+        elements.identityStatus.textContent = '';
+        // The preparation helper wipes its input; keep the preview bytes for
+        // a possible retry before the payload exists.
+        prepared = await prepareCapturePayload({
+          sessionId,
+          phoneSession,
+          side: slot,
+          protocolVersion,
+          jpegBytes: page.bytes.slice(),
+          width: page.width,
+          height: page.height,
+        });
+        identityPrepared.set(slot, prepared);
+      }
+      await transferPreparedPayload(prepared, {
+        status: (text) => {
+          elements.identityStatus.textContent = text;
+        },
+        progress: (percent) =>
+          setIdentityProgress(
+            ((index + percent / 100) / pendingSlots.length) * 95,
+          ),
+      });
+      completedSlots.add(slot);
+      identityPrepared.delete(slot);
+      disposePreparedCapture(prepared);
+    }
+    pendingConfirm = true;
+    elements.identityStatus.textContent = '';
+    setIdentityProgress(97);
+    await confirmCompletedSession();
+    setIdentityProgress(100);
+    completeSession();
+  } catch (error) {
+    if (sessionClosed) return;
+    if (error instanceof RelayError && !error.retryable) {
+      fail(error.message);
+      return;
+    }
+    elements.identityStatus.textContent =
+      error instanceof Error && error.message
+        ? error.message
+        : 'Die Übertragung wurde unterbrochen. Bitte erneut versuchen.';
+  } finally {
+    busy = false;
+    if (!sessionClosed) {
+      elements.identityProgress.hidden = true;
+      renderIdentity();
+      // Keep the retry button focused so the error is read out next to it.
+      elements.identityComplete.focus({ preventScroll: true });
+    }
+  }
 }
 
 async function resolveScannerBootstrap(
@@ -2645,6 +4901,10 @@ async function resolveScannerBootstrap(
     });
     return {
       ...parsed,
+      documentSetVersion: reconcileDiscoveredDocumentSetVersion(
+        parsed.documentSetVersion,
+        discovered.documentSetVersion,
+      ),
       resumeContext: {
         stationId,
         phoneSession: matchingResume?.phoneSession || '',
@@ -2722,8 +4982,18 @@ async function start() {
           parsedBootstrap.version === '3' || parsedBootstrap.version === '4'
             ? 3
             : 2;
-        showDashboard();
+        // Only a direct v2 QR already knows its document set. The permanent
+        // station QR (v3/compact) serves both the hiring documents and the
+        // identity-only set 5, so the neutral loading screen stays until the
+        // laptop's current session is known instead of flashing the wrong
+        // document list.
+        if (parsedBootstrap.version === '2') showDashboard();
       }
+      // A permanent station QR waits until the laptop publishes its session.
+      // Explain that wait instead of an endless "Verbindung wird hergestellt".
+      loadingHintTimer = setTimeout(() => {
+        if (!elements.loading.hidden) elements.loadingHint.hidden = false;
+      }, LOADING_HINT_DELAY_MS);
       bootstrap = await resolveScannerBootstrap(parsedBootstrap, {
         bootstrapHash,
         resumeCapsule,
@@ -2731,14 +5001,21 @@ async function start() {
     } finally {
       bootstrapHash = '';
       resumeCapsule = null;
+      clearTimeout(loadingHintTimer);
+      elements.loadingHint.hidden = true;
     }
     sessionId = bootstrap.sessionId;
     endpoint = bootstrap.endpoint;
     protocolVersion = bootstrap.version;
+    payloadTransport = bootstrap.payloadTransport ?? 'encrypted-v1';
     captureMode = protocolVersion === '2' ? 'documents-v2' : 'identity-v1';
     documentSetVersion =
-      protocolVersion === '2' && bootstrap.documentSetVersion === 3 ? 3 : 2;
-    if (protocolVersion === '2') renderDashboard();
+      protocolVersion === '2' ? (bootstrap.documentSetVersion ?? 2) : 2;
+    if (protocolVersion === '2') {
+      if (isIdentityOnlySession()) showIdentity();
+      else if (elements.dashboard.hidden) showDashboard();
+      else renderDashboard();
+    }
     side = 'front';
     const resumeContext = bootstrap.resumeContext ?? null;
     phoneSession = resumeContext?.phoneSession || createPhoneSession();
@@ -2755,10 +5032,18 @@ async function start() {
     if (protocolVersion === '1') {
       elements.loading.hidden = true;
       elements.cameraStage.hidden = false;
+      state = 'scanning';
+      setCameraViewportMode(true);
+      void requestNaturalPresentation();
       applyProfileVisuals();
       cameraAttempt = requestCamera();
     }
-    encryptionKey = await importCaptureKey(bootstrap.keyBytes);
+    if (payloadTransport === PLAIN_CAPTURE_TRANSPORT) {
+      bootstrap.keyBytes.fill(0);
+      encryptionKey = null;
+    } else {
+      encryptionKey = await importCaptureKey(bootstrap.keyBytes);
+    }
     let uploadCapability = bootstrap.uploadCapability;
     let claimed;
     try {
@@ -2781,33 +5066,28 @@ async function start() {
     }
     if (claimed.status !== 'claimed') {
       throw new RelayError(
-        'Die sichere Sitzung konnte nicht gestartet werden.',
+        'Die Sitzung konnte nicht gestartet werden.',
         false,
         'invalid-response',
       );
     }
     if (protocolVersion === '2') {
-      const allowedSlots = new Set(
-        availableDocuments().flatMap((documentDefinition) =>
-          Array.from(documentDefinition.slots),
-        ),
-      );
       const claimedDocumentSetVersion = claimed.documentSetVersion ?? 2;
       if (
         claimed.captureMode !== 'documents-v2' ||
         claimedDocumentSetVersion !== documentSetVersion ||
-        !Array.isArray(claimed.slotsReceived) ||
-        claimed.slotsReceived.some(
-          (slot) => typeof slot !== 'string' || !allowedSlots.has(slot),
-        )
+        !claimedSlotsBelongToSession(claimed.slotsReceived)
       ) {
         throw new RelayError(
-          'Der sichere Dienst hat einen unerwarteten Status geliefert.',
+          'Der Dienst hat einen unerwarteten Status geliefert.',
           false,
           'invalid-response',
         );
       }
       completedSlots.clear();
+      deferredDocumentIds.clear();
+      alreadyAvailableDocumentIds.clear();
+      singleSidedIdentitySlots.clear();
       for (const slot of claimed.slotsReceived) completedSlots.add(slot);
     }
     scheduleExpiry(claimed.expiresAt);
@@ -2823,8 +5103,16 @@ async function start() {
       resumeContext.phoneSession = '';
     }
     sessionClaimed = true;
+    if (protocolVersion === '2') {
+      void preloadPhoneFileRenderer().catch(() => {});
+    }
     elements.app.setAttribute('aria-busy', 'false');
     if (protocolVersion === '2') {
+      if (isIdentityOnlySession()) {
+        if (state === 'identity') renderIdentity();
+        else showIdentity();
+        return;
+      }
       resumeSelectedDocumentAfterClaim();
       return;
     }
@@ -2836,7 +5124,7 @@ async function start() {
     fail(
       error instanceof Error
         ? error.message
-        : 'Die sichere Sitzung konnte nicht gestartet werden.',
+        : 'Die Sitzung konnte nicht gestartet werden.',
     );
   }
 }
@@ -2883,6 +5171,7 @@ function handlePageHide(event) {
     if (mediaStream || cameraRequest) {
       stopCamera({ cancelRecognition: state !== 'capturing' });
     }
+    disposeDocumentDetector();
     return;
   }
   // A normal reload/navigation gets a fresh module instance. Remove only the
@@ -2914,22 +5203,66 @@ function handlePageShow(event) {
   void requestNaturalPresentation();
 }
 
-elements.startCamera.addEventListener('click', () => void requestCamera());
+elements.startCamera.addEventListener('click', () => {
+  setCameraViewportMode(true);
+  void requestNaturalPresentation();
+  void requestCamera();
+});
+elements.captureDocument.addEventListener('click', () => {
+  void capturePhoto({ automatic: false });
+});
 elements.documentList.addEventListener('click', (event) => {
-  if (documentOpenPending) return;
   const card = event.target.closest('[data-document]');
-  if (!(card instanceof HTMLButtonElement)) return;
-  const documentDefinition = availableDocuments().find(
-    (candidate) => candidate.id === card.dataset.document,
-  );
-  if (!documentDefinition) return;
-  if (
-    documentScanStatus(documentDefinition, completedSlots) === 'complete' &&
-    hasCompletedDocumentPreview(documentDefinition)
-  ) {
-    showCompletedDocumentPreview(documentDefinition);
-  } else if (selectionLocked) openDocument(card.dataset.document);
-  else startDocument(card.dataset.document, card);
+  if (!(card instanceof HTMLButtonElement) || card.hidden || card.disabled)
+    return;
+  const current = currentWizardDocument();
+  if (!current || card.dataset.document !== current.id) return;
+  if (alreadyAvailableDocumentIds.has(current.id)) return;
+  // The card only names the document. The camera opens solely via
+  // "Mit Kamera scannen"; a transferred document can still be viewed.
+  if (documentScanStatus(current, completedSlots) === 'complete')
+    showCompletedDocumentPreview(current);
+});
+elements.wizardCamera.addEventListener('click', chooseWizardCamera);
+elements.wizardFile.addEventListener('click', chooseWizardFileUpload);
+elements.wizardFileDocuments.addEventListener(
+  'click',
+  () => void chooseWizardDocumentFile(),
+);
+elements.wizardFileMedia.addEventListener('click', chooseWizardMediaFile);
+elements.wizardFileInput.addEventListener(
+  'change',
+  () => void applyWizardFile(elements.wizardFileInput),
+);
+elements.wizardMediaInput.addEventListener(
+  'change',
+  () => void applyWizardFile(elements.wizardMediaInput),
+);
+elements.wizardCameraInput.addEventListener(
+  'change',
+  () => void applyWizardFile(elements.wizardCameraInput),
+);
+elements.wizardSelfieInput.addEventListener(
+  'change',
+  () => void applyWizardFile(elements.wizardSelfieInput),
+);
+elements.wizardTaxType.addEventListener('click', () => {
+  if (busy || !sessionClaimed || sessionClosed || pendingConfirm) return;
+  const current = currentWizardDocument();
+  if (current) startNumberEntry(current.id);
+});
+elements.wizardAlreadyAvailable.addEventListener(
+  'click',
+  markResumeAlreadyAvailable,
+);
+elements.wizardNext.addEventListener('click', advanceWizard);
+elements.wizardBack.addEventListener('click', () => {
+  if (!busy && !pendingConfirm && !sessionClosed && sessionClaimed) {
+    wizardIndex = Math.max(0, wizardIndex - 1);
+    selectedDocumentIds.clear();
+    selectionLocked = false;
+    showDashboard('backward');
+  }
 });
 elements.documentPreviewBack.addEventListener(
   'click',
@@ -2938,8 +5271,9 @@ elements.documentPreviewBack.addEventListener(
 elements.imagePreviewClose.addEventListener('click', () =>
   closeExpandedDocumentPreview(),
 );
-elements.taxIdBack.addEventListener('click', backFromTaxIdStage);
-elements.taxIdType.addEventListener('click', showTaxIdInput);
+elements.reviewPreviewOpen.addEventListener('click', openReviewPreview);
+elements.taxIdBack.addEventListener('click', backFromNumberEntryStage);
+elements.taxIdType.addEventListener('click', showNumberEntryInput);
 elements.taxIdPhoto.addEventListener('click', () => {
   if (!busy && !pendingConfirm && !sessionClosed) {
     elements.taxIdPhotoInput.click();
@@ -2948,7 +5282,7 @@ elements.taxIdPhoto.addEventListener('click', () => {
 elements.taxIdPhotoInput.addEventListener('change', () => void useTaxIdPhoto());
 elements.taxIdForm.addEventListener(
   'submit',
-  (event) => void submitTypedTaxId(event),
+  (event) => void submitTypedNumber(event),
 );
 elements.taxIdInput.addEventListener('input', () => {
   elements.taxIdInput.removeAttribute('aria-invalid');
@@ -2959,13 +5293,99 @@ elements.finishSession.addEventListener(
   'click',
   () => void finishDocumentSession(),
 );
-elements.torchToggle.addEventListener('click', () => {
-  if (!torchPending) void setTorch(!torchEnabled);
+elements.identityScan.addEventListener('click', chooseIdentityCamera);
+elements.identityUpload.addEventListener('click', chooseIdentityUpload);
+elements.identityCameraInput.addEventListener(
+  'change',
+  () => void addIdentityFiles(elements.identityCameraInput),
+);
+elements.identityFileInput.addEventListener(
+  'change',
+  () => void addIdentityFiles(elements.identityFileInput),
+);
+elements.identityNoBack.addEventListener(
+  'click',
+  () => void useIdentityWithoutBack(),
+);
+elements.identityRestart.addEventListener('click', restartIdentityCapture);
+elements.identityComplete.addEventListener(
+  'click',
+  () => void completeIdentityCapture(),
+);
+elements.identityFrontZoom.addEventListener('click', (event) =>
+  openIdentityPreview('front', event.currentTarget),
+);
+elements.identityBackZoom.addEventListener('click', (event) =>
+  openIdentityPreview('back', event.currentTarget),
+);
+elements.idGuide.addEventListener('pointerdown', beginDocumentCornerDrag);
+elements.idGuide.addEventListener('pointermove', moveDocumentCornerDrag);
+elements.idGuide.addEventListener('pointerup', finishDocumentCornerDrag);
+elements.idGuide.addEventListener('pointercancel', finishDocumentCornerDrag);
+const toggleTorchFromControl = () => {
+  void setTorch(!(torchPending ? torchDesired : torchEnabled));
+};
+const toggleTorchImmediately = () => {
+  // Pointer clicks and legacy iOS touch clicks are synthesized after this
+  // immediate press. Some iOS versions report that follow-up click with
+  // detail=0, so consume the first click in the guard window regardless of
+  // how the browser labels it.
+  torchSuppressClicksUntil = Date.now() + 1_000;
+  toggleTorchFromControl();
+};
+function handleTorchPointerDown(event) {
+  if (event.isPrimary === false || event.button !== 0) return;
+  toggleTorchImmediately();
+}
+function handleTorchTouchStart(event) {
+  // iOS versions without Pointer Events otherwise wait for the delayed click.
+  if ('PointerEvent' in window) return;
+  if (event.touches?.length !== 1) return;
+  beginButtonPress(elements.torchToggle);
+  toggleTorchImmediately();
+}
+function handleTorchTouchEnd() {
+  if (!('PointerEvent' in window)) endButtonPress(true);
+}
+function handleTorchTouchCancel() {
+  if (!('PointerEvent' in window)) endButtonPress(false);
+}
+function handleTorchClick() {
+  if (Date.now() < torchSuppressClicksUntil) {
+    torchSuppressClicksUntil = 0;
+    return;
+  }
+  torchSuppressClicksUntil = 0;
+  toggleTorchFromControl();
+}
+elements.torchToggle.addEventListener('pointerdown', handleTorchPointerDown);
+elements.torchToggle.addEventListener('touchstart', handleTorchTouchStart, {
+  passive: true,
 });
+elements.torchToggle.addEventListener('touchend', handleTorchTouchEnd, {
+  passive: true,
+});
+elements.torchToggle.addEventListener('touchcancel', handleTorchTouchCancel, {
+  passive: true,
+});
+elements.torchToggle.addEventListener('click', handleTorchClick);
 elements.captureProcessingRetry.addEventListener('click', retryRejectedCapture);
 elements.consent.addEventListener('change', updateReviewControls);
 elements.useCapture.addEventListener('click', () => void useCapture());
 elements.repeatCapture.addEventListener('click', repeatCapture);
+const preventCameraMagnification = (event) => {
+  if (cameraViewportLocked && !elements.cameraStage.hidden) {
+    event.preventDefault();
+  }
+};
+// Legacy iOS Safari does not consistently honour touch-action for pinch
+// gestures. Keep its camera view at the scale selected when scanning starts.
+document.addEventListener('gesturestart', preventCameraMagnification, {
+  passive: false,
+});
+document.addEventListener('gesturechange', preventCameraMagnification, {
+  passive: false,
+});
 document.addEventListener(
   'pointerdown',
   (event) => {
@@ -3025,6 +5445,7 @@ window.addEventListener('pageshow', handlePageShow);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     if (mediaStream || cameraRequest) stopCamera();
+    disposeDocumentDetector();
     if (state !== 'capturing') void disposeDocumentRecognizer();
     return;
   }
@@ -3045,4 +5466,4 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-if (!window.__SN_SCANNER_REDIRECTING__) void start();
+void start();

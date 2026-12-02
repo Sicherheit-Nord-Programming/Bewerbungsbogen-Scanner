@@ -60,781 +60,246 @@ test('local OCR runtime and German language model are pinned and self-hosted', a
   assert.doesNotMatch(adapter, /https?:\/\//);
 });
 
-test('standalone page contains a live camera guide without external code', async () => {
+test('document wizard keeps capture and file inputs distinct and uses local PDF rendering', async () => {
+  const [html, script, fileCapture] = await Promise.all([
+    readFile(new URL('index.html', directory), 'utf8'),
+    readFile(new URL('scanner.js', directory), 'utf8'),
+    readFile(new URL('file-capture.js', directory), 'utf8'),
+  ]);
+  assert.match(html, /id="wizard-camera"/);
+  assert.match(html, /id="wizard-file"/);
+  assert.match(html, /id="wizard-file"[^>]*>\s*Datei hochladen\s*</);
+  assert.match(html, /id="wizard-file-documents"[^>]*>\s*Dateien\s*</);
+  assert.match(html, /id="wizard-file-media"[^>]*>\s*Fotos und Videos\s*</);
+  assert.doesNotMatch(html, /Datei auswählen/);
+  assert.doesNotMatch(html, /bis 6 MB/);
+  assert.doesNotMatch(html, /wizard-file-hint/);
+  assert.match(html, /id="capture-document"/);
+  assert.match(html, /id="back-to-dashboard"[\s\S]*?>\s*Übersicht\s*</);
+  assert.match(html, /id="torch-toggle"[\s\S]*?>\s*Licht an\s*</);
+  const fileInput = html.match(/<input[^>]+id="wizard-file-input"[^>]*>/)?.[0];
+  assert.ok(fileInput);
+  assert.doesNotMatch(fileInput, /capture=/);
+  assert.match(fileInput, /application\/pdf/);
+  const mediaInput = html.match(
+    /<input[^>]+id="wizard-media-input"[^>]*>/,
+  )?.[0];
+  assert.ok(mediaInput);
+  assert.match(mediaInput, /accept="image\/\*"/);
+  assert.doesNotMatch(mediaInput, /application\/pdf|capture=/);
+  assert.match(html, /id="wizard-camera-input"[^>]+capture="environment"/);
+  assert.match(html, /id="wizard-selfie-input"[^>]+capture="user"/);
+  assert.match(html, /id="wizard-tax-type"/);
+  assert.match(html, /id="upload-progress"[^>]+aria-hidden="true"[^>]+hidden/);
+  // The upload bar is the only sign of life while a scan is transferred; it
+  // starts empty for every page and stays hidden for the final confirmation.
+  assert.match(
+    script,
+    /if \(!pendingConfirm\) setProgress\(0\);\s+elements\.uploadProgress\.hidden = pendingConfirm;/,
+  );
+  assert.match(
+    html,
+    /id="wizard-already-available"[^>]*>\s*Schon vorhanden\s*</,
+  );
+  assert.match(html, /id="tax-id-input-label"/);
+  for (const documentId of [
+    'identity-document',
+    'passport-photo',
+    'health-card',
+    'bank-card',
+    'registration-certificate',
+    'social-security-number',
+    'tax-number',
+    'driving-license',
+    'police-certificate',
+    'qualification',
+    'resume',
+  ]) {
+    assert.match(html, new RegExp(`data-document="${documentId}"`));
+  }
+  // The document card only names the document: no status pill below the
+  // title, and tapping it never starts a capture. Only "Mit Kamera scannen"
+  // opens the camera; a transferred document can still be viewed.
+  assert.doesNotMatch(html, /data-status|document-status/);
+  assert.doesNotMatch(script, /\[data-status\]|definition\.description/);
+  const cardClick = script.match(
+    /elements\.documentList\.addEventListener\('click'[\s\S]*?\n\}\);/,
+  )?.[0];
+  assert.ok(cardClick);
+  assert.match(cardClick, /showCompletedDocumentPreview\(current\)/);
+  assert.doesNotMatch(
+    cardClick,
+    /chooseWizardCamera|startDocument|openDocument|\.click\(\)/,
+  );
+  assert.match(
+    script,
+    /card\.disabled =\s+locked \|\|\s+!definition \|\|\s+alreadyAvailableDocumentIds\.has\(definition\.id\) \|\|\s+documentScanStatus\(definition, completedSlots\) !== 'complete';/,
+  );
+  // The adaptive scanner accepts the rectangular item directly. There are
+  // no card/document or back/additional-document choice buttons anymore.
+  assert.doesNotMatch(html, /wizard-choice|Nachweis auswählen/);
+  assert.doesNotMatch(
+    script,
+    /chooseWizardAlternative|identityNextStartsNewDocument|alternativeDocumentIds/,
+  );
+  assert.match(
+    html,
+    /class="wizard-next-actions"[\s\S]*?id="wizard-already-available"[\s\S]*?id="wizard-next"[\s\S]*?id="wizard-back"/,
+  );
+  assert.ok(
+    html.indexOf('data-document="police-certificate"') <
+      html.indexOf('data-document="qualification"') &&
+      html.indexOf('data-document="qualification"') <
+        html.indexOf('data-document="resume"'),
+  );
+  const legacyIdentityCard = html.match(
+    /<button[^>]*data-document="identity-card"[^>]*>/,
+  )?.[0];
+  const legacyPassport = html.match(
+    /<button[^>]*data-document="passport"[^>]*>/,
+  )?.[0];
+  assert.match(legacyIdentityCard || '', /hidden/);
+  assert.match(legacyPassport || '', /hidden/);
+  assert.match(html, /data-document="resume"/);
+  assert.match(html, /data-document="police-certificate"/);
+  // Same order as the wizard: Steuer-ID, Führungszeugnis, Lebenslauf.
+  assert.ok(
+    html.indexOf('data-document="tax-id"') <
+      html.indexOf('data-document="police-certificate"'),
+  );
+  assert.ok(
+    html.indexOf('data-document="police-certificate"') <
+      html.indexOf('data-document="resume"'),
+  );
+  assert.doesNotMatch(
+    html.match(/id="document-finish"[\s\S]*?<\/div>/)?.[0] || '',
+    /id="dashboard-status"/,
+  );
+  assert.match(html, /default-src 'none'/);
+  assert.doesNotMatch(html, /<script[^>]+src="https:/);
+  assert.match(script, /const UPLOAD_CONCURRENCY = 8;/);
+  assert.match(script, /void preloadPhoneFileRenderer\(\)\.catch/);
+  assert.match(script, /ui\.status\(''\)/);
+  assert.doesNotMatch(
+    script,
+    /Datei wird auf diesem Handy vorbereitet|Bei Bedarf können Sie|Wird vorbereitet|Wird hochgeladen|Wird bestätigt|Bereits übertragen/,
+  );
+  assert.doesNotMatch(html, /Sichere Verbindung wird hergestellt/);
+  assert.doesNotMatch(html, /Übertragung abgeschlossen/);
+  assert.doesNotMatch(
+    script,
+    /ui\.status\('Übertragung wird abgeschlossen …'\)/,
+  );
+  assert.match(fileCapture, /export function preloadPhoneFileRenderer\(\)/);
+  assert.match(fileCapture, /const A4_OUTPUT_WIDTH = 1_200;/);
+  assert.match(fileCapture, /const CARD_OUTPUT_WIDTH = 1_400;/);
+  assert.match(fileCapture, /const FILE_JPEG_QUALITY = 0\.88;/);
+  assert.match(fileCapture, /globalThis\.createImageBitmap/);
+  assert.match(
+    fileCapture,
+    /resizeWidth: Math\.min\(dimensions\.width, canvas\.width\)/,
+  );
+  assert.match(
+    fileCapture,
+    /Promise\.all\(\[\s*preloadPhoneFileRenderer\(\),\s*file\.arrayBuffer\(\)/,
+  );
+});
+
+test('portrait document scanner keeps the native camera view and adaptive edges', async () => {
   const [html, script, styles] = await Promise.all([
     readFile(new URL('index.html', directory), 'utf8'),
     readFile(new URL('scanner.js', directory), 'utf8'),
     readFile(new URL('styles.css', directory), 'utf8'),
   ]);
-  assert.match(html, /<video[^>]+autoplay[^>]+muted[^>]+playsinline/);
-  assert.match(html, /id="id-guide"/);
   assert.match(
     html,
-    /<link rel="icon" type="image\/png" href="\.\/sicherheit-nord-logo\.png" \/>/,
+    /id="viewport-meta"[\s\S]*?shrink-to-fit=no[\s\S]*?viewport-fit=cover/,
   );
-  const guideMarkup = html.match(
-    /<div id="id-guide"[^>]*>([\s\S]*?)<\/div>/,
-  )?.[1];
-  assert.ok(guideMarkup);
-  assert.equal((guideMarkup.match(/class="corner /g) ?? []).length, 4);
-  assert.match(guideMarkup, /class="corner top-left"/);
-  assert.match(guideMarkup, /class="corner top-right"/);
-  assert.match(guideMarkup, /class="corner bottom-left"/);
-  assert.match(guideMarkup, /class="corner bottom-right"/);
-  assert.doesNotMatch(guideMarkup, /guide-outline|<polygon|<svg/);
-  assert.match(html, /id="countdown"/);
-  assert.match(html, /id="rotate-phone"/);
-  assert.match(html, /Handy waagerecht drehen/);
-  assert.match(html, /bootstrap-hash\.js\?v=20261016-resume-v35/);
-  assert.match(html, /scanner\.js\?v=20261018-readable-glare-v39/);
-  assert.match(html, /styles\.css\?v=20261016-review-spacing-v36/);
-  assert.match(html, /<title>Sicherheit Nord<\/title>/);
-  assert.match(html, /<meta property="og:title" content="Sicherheit Nord" \/>/);
-  const legacyRedirectPosition = html.indexOf('legacy-redirect.js');
-  const bootstrapHashPosition = html.indexOf('bootstrap-hash.js');
-  const scannerModulePosition = html.indexOf('type="module"');
-  assert.ok(legacyRedirectPosition >= 0);
-  assert.ok(bootstrapHashPosition > legacyRedirectPosition);
-  assert.ok(scannerModulePosition > bootstrapHashPosition);
-  assert.match(
-    html,
-    /rel="canonical" href="https:\/\/sicherheit-nord-ausweisscan\.web\.app\/"/,
+  assert.match(script, /maximum-scale=1, user-scalable=no/);
+  assert.match(script, /document\.addEventListener\('gesturestart'/);
+  assert.match(script, /torchToggle\.addEventListener\('pointerdown'/);
+  assert.match(script, /torchToggle\.addEventListener\('touchstart'/);
+  assert.ok(
+    script.indexOf('await waitForTorchUiPaint();') <
+      script.indexOf('await track.applyConstraints'),
+    'the yellow torch state must paint before the camera driver can block',
   );
-  assert.match(html, /<meta name="referrer" content="no-referrer" \/>/);
-  assert.match(html, /legacy-redirect\.js\?v=20261010-tax-id-start-v16/);
-  assert.match(html, /class="guide-orientation">OBERKANTE</);
-  assert.doesNotMatch(html, /guide-angle-hint/);
-  assert.match(html, /Vorderseite Personalausweis/);
-  assert.match(html, /sicherheit-nord-logo\.png/);
-  assert.match(html, /id="dashboard"/);
-  assert.match(html, /data-document="identity-card"/);
-  assert.match(html, /data-document="passport"/);
-  assert.match(html, /data-document="health-card"/);
-  assert.match(html, /data-document="tax-id"/);
-  assert.match(html, /id="tax-id-stage"/);
-  assert.match(html, /id="tax-id-type"[\s\S]{0,100}Eingeben/);
-  assert.match(html, /id="tax-id-photo"[\s\S]{0,120}Dokument fotografieren/);
-  assert.match(
-    html,
-    /id="tax-id-input"[\s\S]{0,160}inputmode="numeric"[\s\S]{0,160}autocomplete="off"/,
-  );
-  assert.match(html, /<h1 id="dashboard-title"[^>]*>Dokumentauswahl<\/h1>/);
   assert.doesNotMatch(
-    html,
-    /id="start-selection"|Dokumentauswahl fertigstellen/,
+    styles,
+    /torch-state-pulse/,
+    'the pending camera driver must not make the control pulse or flicker',
   );
-  assert.match(
-    html,
-    /id="finish-session"[\s\S]{0,100}disabled[\s\S]{0,80}Fertig/,
+
+  const cameraStage = styles.match(/\.camera-stage \{[\s\S]*?\n\}/)?.[0] || '';
+  assert.match(cameraStage, /--camera-viewport-width/);
+  assert.match(cameraStage, /--camera-viewport-height/);
+  assert.match(cameraStage, /touch-action: none/);
+  const cameraVideo =
+    styles.match(/\.camera-stage video \{[\s\S]*?\n\}/)?.[0] || '';
+  assert.match(cameraVideo, /object-fit: contain/);
+  assert.doesNotMatch(cameraVideo, /object-fit: cover/);
+  assert.match(script, /width: \{ ideal: 1_920, max: 1_920 \}/);
+  assert.match(script, /videoConstraints\.zoom = \{ ideal: 1 \}/);
+  assert.match(script, /advanced: \[\{ zoom: 1 \}\]/);
+  assert.doesNotMatch(
+    script,
+    /height: \{ ideal: innerHeight >= innerWidth/,
+    'camera constraints must not request a viewport-shaped cropped stream',
   );
-  assert.match(html, /id="document-finish" class="document-finish">/);
-  assert.match(html, /id="dashboard-status"/);
-  assert.match(html, /id="document-preview"/);
-  assert.match(html, /id="document-preview-grid"/);
-  assert.match(html, /id="document-preview-back"[\s\S]{0,120}Übersicht/);
-  assert.match(html, /id="image-preview"[\s\S]{0,100}role="dialog"/);
-  assert.match(html, /id="image-preview-image"/);
-  const documentPositions = [
-    'identity-card',
-    'passport',
-    'health-card',
-    'tax-id',
-  ].map((documentId) => html.indexOf(`data-document="${documentId}"`));
-  assert.ok(documentPositions.every((position) => position >= 0));
-  assert.deepEqual(
-    documentPositions,
-    [...documentPositions].sort((left, right) => left - right),
-  );
-  for (const documentId of [
-    'identity-card',
-    'tax-id',
-    'passport',
-    'health-card',
-  ]) {
-    const cardTag = html.match(
-      new RegExp(`<button(?=[^>]*data-document="${documentId}")[^>]*>`),
-    )?.[0];
-    assert.ok(cardTag);
-    assert.doesNotMatch(cardTag, /aria-pressed=/);
+  assert.match(script, /const cameraView = containViewRect\(/);
+  assert.match(html, /id="id-guide"\s+class="document-outline"/);
+  assert.match(html, /id="document-outline-shade"/);
+  assert.match(html, /id="document-outline-polygon"/);
+  for (let index = 0; index < 4; index += 1) {
+    assert.match(html, new RegExp(`id="document-corner-bracket-${index}"`));
+    assert.match(
+      html,
+      new RegExp(
+        `id="document-corner-${index}"[\\s\\S]*?data-document-corner="${index}"`,
+      ),
+    );
   }
-  assert.equal((html.match(/>Auswählbar<\/span/g) ?? []).length, 4);
-  assert.doesNotMatch(
+  assert.match(html, /id="document-corner-loupe"/);
+  assert.match(html, /class="camera-copy visually-hidden"/);
+  assert.doesNotMatch(html, /guide-corner/);
+  assert.match(styles, /\.document-outline polygon \{/);
+  assert.match(styles, /\.document-outline-shade \{/);
+  assert.match(styles, /\.document-corner-bracket \{/);
+  assert.match(styles, /\.document-corner-loupe \{/);
+  assert.match(styles, /\.document-outline\.is-ready polygon/);
+  assert.match(styles, /\.document-outline\.is-guide polygon/);
+  assert.match(styles, /\.document-corner-hit \{/);
+  assert.match(styles, /\.document-shutter \{/);
+  assert.match(styles, /touch-action: none/);
+  assert.match(script, /beginDocumentCornerDrag/);
+  assert.match(script, /moveDocumentCornerDrag/);
+  assert.match(script, /applyDocumentCornerOffsets\(/);
+  assert.match(script, /renderDefaultDocumentGuide\(\)/);
+  assert.match(script, /documentQuadMatchesGuide\(/);
+  assert.match(script, /documentQuadsAreConsistent\(/);
+  assert.match(
+    styles.match(/\.shade \{[\s\S]*?\n\}/)?.[0] || '',
+    /display: none/,
+  );
+  assert.doesNotMatch(styles, /Handy bitte wieder hochkant halten/);
+
+  assert.match(html, /id="capture-document"/);
+  assert.match(
     html,
-    /Auswahl scannen|>Scannen<\/span>|<small>|2 Seiten|1 Seite|Eingeben oder fotografieren/,
+    /<button[\s\S]*?id="review-preview-open"[\s\S]*?aria-label="Aufnahme groß anzeigen"/,
   );
-  assert.match(html, /<strong>Steueridentifikationsnummer<\/strong>/);
-  const taxIdStage = html.match(
-    /<section\s+id="tax-id-stage"[\s\S]+?<\/section>/,
-  )?.[0];
-  assert.ok(taxIdStage);
-  assert.doesNotMatch(taxIdStage, /sicherheit-nord-logo|brand-logo/);
   assert.match(
-    taxIdStage,
-    /<h1 id="tax-id-title"[^>]*>[\s\S]*?Steueridentifikationsnummer[\s\S]*?<\/h1>/,
-  );
-  assert.doesNotMatch(html, /Dokumentenübersicht|Wählen Sie ein Dokument aus/);
-  assert.doesNotMatch(html, /Bitte das bereits begonnene Dokument/);
-  assert.doesNotMatch(html, /Zum Laptop zurückkehren|Laptop zurückgeben/);
-  assert.doesNotMatch(html, /document-icon/);
-  assert.match(html, /id="torch-toggle"/);
-  assert.match(html, /id="back-to-dashboard"/);
-  assert.match(html, /id="capture-processing"/);
-  assert.match(html, /id="capture-processing-image"/);
-  assert.match(html, /id="capture-processing-spinner"/);
-  assert.match(html, /id="capture-processing-retry"[\s\S]{0,180}Neu aufnehmen/);
-  assert.doesNotMatch(
-    html,
-    /Vorderseite · 1 von 2|Pilotbetrieb|id="instruction"/,
-  );
-  assert.doesNotMatch(html, /quality-message/);
-  assert.match(html, /script-src 'self'/);
-  assert.doesNotMatch(html, /<script[^>]+src="https:/);
-  assert.match(script, /navigator\.mediaDevices\.getUserMedia/);
-  assert.match(
-    script,
-    /CAMERA_FRAME_INSTRUCTION = 'Ausweis vollständig in den Rahmen halten\.'/,
-  );
-  assert.match(
-    script,
-    /ID_CARD_BACK_FRAME_INSTRUCTION =\s*'Personalausweis – Rückseite: Bitte drehen und vollständig in den Rahmen halten\.'/,
-  );
-  assert.doesNotMatch(script, /Oberkante oben|Handy waagerecht halten/);
-  assert.match(script, /Bitte stillhalten\. Dokument wird geprüft …/);
-  assert.doesNotMatch(
-    script,
-    /Bitte das Dokument ruhig in den Rahmen halten\./,
-  );
-  assert.match(script, /Bitte das Dokument bereithalten\./);
-  assert.match(script, /setCameraMessage\(activeProfile\(\)\.instruction\);/);
-  assert.doesNotMatch(
-    script,
-    /Sichere Sitzung wird vorbereitet|Dokument wird lokal geprüft|Das Kamerabild wird vorbereitet/,
-  );
-  assert.match(script, /function phoneViewportIsLandscape\(\)/);
-  assert.match(script, /window\.visualViewport/);
-  assert.match(script, /function updatePhoneOrientation\(\)/);
-  assert.match(
-    script,
-    /function resumeAnalysisWhenCameraReady\(\)[\s\S]+?readyState >= 2[\s\S]+?orientationResumeFrame = requestAnimationFrame\(resume\)/,
-  );
-  assert.match(
-    script,
-    /function stopCamera\(\{ cancelRecognition = true \} = \{\}\)[\s\S]+?cancelAnimationFrame\(orientationResumeFrame\)/,
-  );
-  assert.match(script, /Handy waagerecht drehen\./);
-  assert.match(
-    script,
-    /window\.addEventListener\('orientationchange', schedulePhoneOrientationRefresh\)/,
-  );
-  assert.match(
-    script,
-    /window\.visualViewport\?\.addEventListener\([\s\S]+?'resize',[\s\S]+?schedulePhoneOrientationRefresh/,
-  );
-  assert.doesNotMatch(script, /Oberkante nach rechts|Oberkante nach links/);
-  assert.match(script, /facingMode: \{ ideal: 'environment' \}/);
-  assert.doesNotMatch(script, /\bzoom\b/i);
-  assert.match(script, /resizeMode = \{ ideal: 'none' \}/);
-  assert.doesNotMatch(
-    script,
-    /ImageCapture|takePhoto|STILL_CAPTURE_TIMEOUT_MS/,
-  );
-  assert.match(script, /navigator\.vibrate\(CAPTURE_VIBRATION_PATTERN\)/);
-  assert.match(script, /capabilities\?\.torch === true/);
-  assert.match(script, /advanced: \[\{ torch: requested \}\]/);
-  assert.match(script, /activeVideoTrack[\s\S]+?torch: false/);
-  assert.match(
-    script,
-    /function shouldCaptureAutomatically\(\)[\s\S]+?holdState\.ready && lastPositionedBox/,
-  );
-  assert.match(
-    script,
-    /analyzeFramePosition\(image, frame\.guideRect, null, \{[\s\S]+?requireDocumentPresence: true,[\s\S]+?slot: side/,
-  );
-  assert.match(
-    script,
-    /function applyLiveObservation\(observation, timestamp, frameSize\)[\s\S]+?holdState = updateHoldState\([\s\S]+?holdState\.holding && lastPositionedBox/,
-  );
-  assert.match(
-    script,
-    /function requiresPostCaptureDocumentChecks\(frozenCapture\)[\s\S]+?liveQualified !== true[\s\S]+?slot === 'tax-id'/,
-  );
-  assert.match(
-    script,
-    /if \(runPostCaptureDocumentChecks\) \{[\s\S]+?analyzeDocumentPresence\(image, \{[\s\S]+?slot: capturedSlot,[\s\S]+?liveQualified: false/,
-  );
-  assert.match(
-    script,
-    /function freezeGuidedVideoFrame\(\)[\s\S]+?liveQualified: shouldCaptureAutomatically\(\)/,
-  );
-  assert.match(script, /triggerCaptureFeedback\(\)/);
-  const capturePreparation = script.indexOf('async function produceCapture');
-  const conditionalDocumentChecks = script.indexOf(
-    'if (runPostCaptureDocumentChecks)',
-    capturePreparation,
-  );
-  const frozenGate = script.indexOf(
-    'if (!documentPresence.accepted)',
-    conditionalDocumentChecks,
-  );
-  const frozenDocumentTypeGate = script.indexOf(
-    'const recognition = await recognizeDocumentCanvas(canvas, capturedSlot)',
-    capturePreparation,
-  );
-  const rejectedDocumentTypeGate = script.indexOf(
-    'if (!recognition.accepted)',
-    frozenDocumentTypeGate,
-  );
-  const jpegEncoding = script.indexOf(
-    'canvasToJpeg(canvas)',
-    capturePreparation,
-  );
-  assert.ok(
-    conditionalDocumentChecks >= 0 &&
-      frozenGate > conditionalDocumentChecks &&
-      frozenDocumentTypeGate > frozenGate &&
-      rejectedDocumentTypeGate > frozenDocumentTypeGate &&
-      jpegEncoding > rejectedDocumentTypeGate,
-    'non-live and tax-ID fallbacks must pass geometry and document-type OCR before encoding',
-  );
-  assert.match(script, /if \(!recognition\.accepted\)/);
-  const automaticCapture = script.indexOf(
-    'async function captureAutomatically',
-  );
-  const guidedFreeze = script.indexOf(
-    'frozenCapture = freezeGuidedVideoFrame();',
-    automaticCapture,
-  );
-  const captureFeedback = script.indexOf(
-    'triggerCaptureFeedback();',
-    automaticCapture,
-  );
-  const cameraShutdown = script.indexOf(
-    'stopCamera({ cancelRecognition: false });',
-    automaticCapture,
-  );
-  const portraitPresentation = script.indexOf(
-    'requestPortraitPostCapturePresentation();',
-    automaticCapture,
-  );
-  const processingView = script.indexOf(
-    'showCaptureProcessing(frozenCapture);',
-    automaticCapture,
-  );
-  const frozenProcessing = script.indexOf(
-    'const result = await produceCapture(',
-    automaticCapture,
-  );
-  assert.ok(
-    guidedFreeze > automaticCapture &&
-      captureFeedback > guidedFreeze &&
-      cameraShutdown > captureFeedback &&
-      portraitPresentation > cameraShutdown &&
-      processingView > portraitPresentation &&
-      frozenProcessing > processingView,
-    'the 3-2-1 boundary must freeze one frame, confirm it, close the live camera, return upright, and show processing before slower checks',
-  );
-  assert.match(
-    script,
-    /async function produceCapture\(frozenCapture, capturedCameraGeneration\)/,
-  );
-  assert.match(
-    script,
-    /const result = await produceCapture\(\s*frozenCapture,\s*capturedCameraGeneration,?\s*\)/,
-  );
-  assert.match(
-    script,
-    /function showCaptureProcessing\(frozenCapture\)[\s\S]+?elements\.cameraStage\.hidden = true;[\s\S]+?elements\.captureProcessing\.hidden = false;/,
-  );
-  assert.match(
-    script,
-    /function showCaptureReview\(result, consentCopy\)[\s\S]+?elements\.cameraStage\.hidden = true;[\s\S]+?clearCaptureProcessing\(\)[\s\S]+?elements\.review\.hidden = false;/,
-  );
-  assert.match(
-    script,
-    /if \(!result\.quality\.accepted\) \{[\s\S]+?showCaptureFailure\([\s\S]+?return;[\s\S]+?\}\s*showCaptureReview/,
-  );
-  assert.match(
-    script,
-    /function showCaptureFailure\(message\)[\s\S]+?state = 'capture-rejected';[\s\S]+?captureProcessingRetry\.hidden = false;[\s\S]+?cameraStage\.hidden = true;/,
-  );
-  assert.match(
-    script,
-    /function retryRejectedCapture\(\)[\s\S]+?state !== 'capture-rejected'[\s\S]+?cameraStage\.hidden = false;[\s\S]+?resumeOrRequestCamera\(\)/,
-  );
-  assert.match(
-    script,
-    /elements\.captureProcessingRetry\.addEventListener\('click', retryRejectedCapture\)/,
-  );
-  assert.match(
-    script,
-    /function freezeGuidedVideoFrame\(\)[\s\S]+?captureVideoFrame\(\)/,
-  );
-  assert.match(script, /guideCropInSource\(/);
-  assert.equal(
-    (script.match(/captureOrientation: 'portrait'/g) ?? []).length,
-    0,
-  );
-  assert.equal(
-    (script.match(/captureOrientation: 'landscape'/g) ?? []).length,
-    8,
-  );
-  assert.equal(
-    (script.match(/instruction: CAMERA_FRAME_INSTRUCTION/g) ?? []).length,
-    5,
-  );
-  assert.equal(
-    (script.match(/instruction: ID_CARD_BACK_FRAME_INSTRUCTION/g) ?? []).length,
-    2,
-  );
-  assert.match(
-    script,
-    /elements\.cameraStatus\.textContent = activeProfile\(\)\.instruction;/,
-  );
-  assert.doesNotMatch(script, /PORTRAIT_GUIDE_|ID_CARD_GUIDE_|guideOutline/);
-  assert.match(
-    script,
-    /elements\.idGuide\.classList\.toggle\('is-passport', passport\)/,
-  );
-  assert.match(
-    script,
-    /elements\.preview\.parentElement\.classList\.toggle\('is-passport', passport\)/,
-  );
-  assert.match(
-    script,
-    /const portraitGuide = frozenCapture\.profile\.captureOrientation === 'portrait'/,
-  );
-  assert.match(script, /portraitGuide \? 'portrait' : 'landscape'/);
-  assert.doesNotMatch(script, /mapBoxToSource/);
-  assert.match(
-    script,
-    /if \(portraitGuide\)[\s\S]+?drawPortraitCropAsLandscape/,
-  );
-  assert.doesNotMatch(
-    script,
-    /guideQuadInRect|guideQuadInSource|drawPerspectiveQuadAsRectangle/,
-  );
-  assert.match(script, /else \{[\s\S]+?context\.drawImage\(/);
-  assert.match(script, /drawPortraitCropAsLandscape\(/);
-  assert.match(script, /MAX_CAPTURE_LONG_EDGE = 2_000/);
-  assert.match(script, /VIDEO_FALLBACK_OUTPUT_LONG_EDGE = 1_600/);
-  assert.match(script, /canvas\.toBlob\(resolve, 'image\/jpeg', 0\.91\)/);
-  assert.match(script, /minimumSharpness: VIDEO_FALLBACK_MIN_SHARPNESS/);
-  assert.match(script, /analyzeFramePosition/);
-  assert.match(script, /analyzeCaptureQuality/);
-  assert.match(
-    script,
-    /const tolerateLocalizedSecurityReflection = capturedSlot === 'id-back';/,
-  );
-  assert.equal(
-    (script.match(/tolerateLocalizedSecurityReflection,/g) ?? []).length,
-    2,
-  );
-  assert.match(
-    script,
-    /enhanceScanPixels\(image\)[\s\S]+analyzeCaptureQuality\(\s*finalImage/,
-  );
-  assert.match(script, /prepareEncryptedCapture/);
-  assert.match(script, /protocolVersion,/);
-  assert.match(script, /scanner-core\.js\?v=20261018-readable-glare-v39/);
-  assert.match(
-    script,
-    /result\.quality\.status === 'accepted-with-glare'[\s\S]+?result\.quality\.message/,
-  );
-  assert.doesNotMatch(script, /document-recognizer-core\.js/);
-  assert.match(script, /document-recognizer\.js\?v=20261016-resume-v35/);
-  assert.match(script, /relay-client\.js\?v=20261016-resume-v35/);
-  assert.match(script, /recognizeDocumentCanvas\(canvas, capturedSlot\)/);
-  assert.match(script, /recognizeDocumentCanvas\(canvas, 'tax-id'\)/);
-  assert.match(script, /cancelDocumentRecognition/);
-  assert.doesNotMatch(script, /warmDocumentRecognizer/);
-  assert.doesNotMatch(script, /resetLiveDocumentRecognition/);
-  assert.match(
-    script,
-    /function stopCamera\(\{ cancelRecognition = true \} = \{\}\) \{[\s\S]+?stopAnalysis\(\{ cancelRecognition \}\);/,
-  );
-  assert.match(
-    script,
-    /function updatePhoneOrientation\(\)[\s\S]+?stopAnalysis\(\{ cancelRecognition: false \}\)/,
-  );
-  assert.match(
-    script,
-    /function schedulePhoneOrientationRefresh\(\)[\s\S]+?stopAnalysis\(\{ cancelRecognition: false \}\)/,
-  );
-  assert.match(
-    script,
-    /async function captureAutomatically\(\)[\s\S]+?stopAnalysis\(\{ cancelRecognition: false \}\)/,
-  );
-  assert.doesNotMatch(script, /documentVisualFingerprintsMatch\(/);
-  assert.match(script, /Bitte stillhalten\. Dokument wird geprüft/);
-  assert.match(script, /callRelayWithRecovery\(/);
-  assert.match(script, /'claim'[\s\S]+?shouldContinue: \(\) => !sessionClosed/);
-  assert.match(script, /elements\.documentFinish\.hidden = false/);
-  assert.match(
-    script,
-    /open: 'Auswählbar',[\s\S]+?selected: 'Offen',[\s\S]+?'in-progress': 'Offen',[\s\S]+?complete: 'Abgeschlossen'/,
-  );
-  assert.match(script, /function submitTypedTaxId\(event\)/);
-  assert.match(script, /isPlausibleTaxId\(normalized\)/);
-  assert.match(script, /function normalizeTaxIdPhoto\(file\)/);
-  assert.match(script, /documentSetVersion/);
-  assert.match(script, /uploadChunksConcurrently\(/);
-  assert.match(script, /const UPLOAD_CONCURRENCY = 4/);
-  assert.match(script, /maxConcurrency:\s*UPLOAD_CONCURRENCY/);
-  assert.match(script, /Sichere Übertragung …/);
-  assert.match(script, /Übertragung wird abgeschlossen …/);
-  assert.match(script, /Wird verschlüsselt …/);
-  assert.match(script, /Wird übertragen …/);
-  assert.match(script, /Wird bestätigt …/);
-  assert.doesNotMatch(
-    script,
-    /Sichere Übertragung\s+\$\{index \+ 1\}\s+von\s+\$\{prepared\.chunks\.length\}/,
-  );
-  assert.match(script, /waitForStaticSession\(staticEndpoint, stationId/);
-  assert.match(script, /deriveCompactStaticPairing\(/);
-  assert.match(script, /decryptStaticBootstrap\(\{/);
-  assert.match(script, /parseDiscoveredScannerBootstrap\(decrypted/);
-  const hashReader = script.indexOf('function takeScannerBootstrapHash()');
-  const stashedHashRead = script.indexOf(
-    'typeof window.__SN_SCANNER_BOOTSTRAP_HASH__',
-    hashReader,
-  );
-  const stashedHashRemoval = script.indexOf(
-    'delete window.__SN_SCANNER_BOOTSTRAP_HASH__',
-    stashedHashRead,
-  );
-  const hashRead = script.indexOf(
-    'let bootstrapHash = takeScannerBootstrapHash();',
-    stashedHashRemoval,
-  );
-  const hashParse = script.indexOf('parseScannerBootstrap(bootstrapHash)');
-  assert.ok(hashReader >= 0);
-  assert.ok(stashedHashRead > hashReader);
-  assert.ok(stashedHashRemoval > stashedHashRead);
-  assert.ok(hashRead > stashedHashRemoval);
-  assert.ok(hashParse > hashRead);
-  assert.match(
-    script,
-    /request\.slots = \[\.\.\.completedSlots\]\.sort\([\s\S]+?localeCompare/,
-  );
-  assert.match(script, /captureMode !== 'documents-v2'/);
-  assert.match(script, /nextSelectedPlanStep\(/);
-  assert.match(
-    script,
-    /function advanceAfterFinalizedDocumentSlot\(finalizedSide\)[\s\S]+?selectedDocumentIds\.clear\(\)[\s\S]+?selectionLocked = false;[\s\S]+?showDashboard\(\)/,
-  );
-  assert.match(
-    script,
-    /async function finishDocumentSession\(\)[\s\S]+?pendingConfirm[\s\S]+?state !== 'dashboard'[\s\S]+?canCompleteDocumentSession\(completedSlots\)[\s\S]+?await confirmCompletedSession\(\)[\s\S]+?completeSession\(true\)/,
-  );
-  assert.doesNotMatch(
-    script,
-    /planStep\.kind === 'confirm'[\s\S]+?await confirmCompletedSession\(\)/,
-  );
-  assert.match(script, /showDashboard\(\)/);
-  assert.match(
-    script,
-    /parsedBootstrap\.version === '2'[\s\S]+?parsedBootstrap\.version === '4'[\s\S]+?documentSetVersion =\s*parsedBootstrap\.version === '3' \|\| parsedBootstrap\.version === '4'[\s\S]+?showDashboard\(\)[\s\S]+?await resolveScannerBootstrap\(parsedBootstrap, \{[\s\S]+?bootstrapHash,[\s\S]+?resumeCapsule/,
-  );
-  assert.match(
-    script,
-    /function startDocument\(documentId, pressedCard = null\)[\s\S]+?selectedDocumentIds\.add\(documentId\)[\s\S]+?classList\.add\('is-activating'\)[\s\S]+?requestAnimationFrame\(\(\) => \{[\s\S]+?requestAnimationFrame\(\(\) => \{[\s\S]+?openDocument\(documentId\)/,
-  );
-  assert.match(
-    script,
-    /if \(firstSlot !== 'tax-id'\) void requestLandscapeCameraPresentation\(\)/,
-  );
-  assert.match(
-    script,
-    /function unlockScreenOrientation\(\)[\s\S]+?screen\?\.orientation\?\.unlock\?\.\(\)/,
-  );
-  assert.match(
-    script,
-    /function requestPortraitPostCapturePresentation\(\)[\s\S]+?queueCameraPresentation\('portrait'\)/,
-  );
-  assert.match(
-    script,
-    /function resumeOrRequestCamera\(\)[\s\S]+?requestLandscapeCameraPresentation\(\)/,
-  );
-  assert.match(
-    script,
-    /function queueCameraPresentation\(mode\)[\s\S]+?cameraPresentationQueue[\s\S]+?orientation\.lock\(mode\)/,
-  );
-  assert.match(
-    script,
-    /function leaveFullscreenForPortraitFallback\(generation\)[\s\S]+?document\.exitFullscreen\(\)/,
-  );
-  assert.match(
-    script,
-    /function showDashboard\(direction = 'forward'\)[\s\S]+?stopCamera\(\);[\s\S]+?requestNaturalPresentation\(\)/,
-  );
-  assert.match(styles, /Handy bitte wieder hochkant halten/);
-  assert.match(styles, /\.app\.needs-portrait/);
-  const openDocumentStart = script.indexOf('function openDocument(documentId)');
-  const startDocumentStart = script.indexOf(
-    'function startDocument(documentId, pressedCard = null)',
-    openDocumentStart,
-  );
-  const openDocumentSource = script.slice(
-    openDocumentStart,
-    startDocumentStart,
-  );
-  assert.ok(openDocumentStart >= 0 && startDocumentStart > openDocumentStart);
-  assert.doesNotMatch(openDocumentSource, /!sessionClaimed/);
-  assert.match(openDocumentSource, /void requestCamera\(\)/);
-  assert.match(
-    script,
-    /function resumeSelectedDocumentAfterClaim\(\)[\s\S]+?side = nextSlot[\s\S]+?resumeOrRequestCamera\(\)/,
-  );
-  assert.match(
-    script,
-    /sessionClaimed = true;[\s\S]+?resumeSelectedDocumentAfterClaim\(\)/,
-  );
-  assert.match(script, /else startDocument\(card\.dataset\.document, card\)/);
-  assert.doesNotMatch(
-    script,
-    /toggleDocumentSelection|startSelectedDocuments|elements\.startSelection/,
-  );
-  assert.match(
-    script,
-    /elements\.useCapture\.disabled =[\s\S]+?!sessionClaimed/,
-  );
-  assert.match(
-    script,
-    /if \(!window\.__SN_SCANNER_REDIRECTING__\) void start\(\);/,
-  );
-  assert.match(script, /side = 'back'/);
-  assert.match(script, /Rückseite Personalausweis/);
-  assert.match(script, /const completedCapturePreviews = new Map\(\)/);
-  assert.match(
-    script,
-    /await transferPreparedPayload\(retryPayload\);[\s\S]+?rememberCompletedCapturePreview\(finalizedSide\);[\s\S]+?advanceAfterFinalizedDocumentSlot\(finalizedSide\)/,
-  );
-  assert.match(
-    script,
-    /function rememberCompletedCapturePreview\(slot\)[\s\S]+?URL\.createObjectURL\(acceptedCapture\.blob\)/,
-  );
-  assert.match(
-    script,
-    /function clearCompletedCapturePreviews\(\)[\s\S]+?URL\.revokeObjectURL\(preview\.url\)[\s\S]+?completedCapturePreviews\.clear\(\)/,
-  );
-  assert.match(
-    script,
-    /function disposeSensitiveState\(\{ clearResume = true \} = \{\}\)[\s\S]+?clearCompletedCapturePreviews\(\)[\s\S]+?if \(clearResume\) clearScannerResumeCapsule\(\)/,
-  );
-  assert.match(
-    script,
-    /scanStatus === 'complete'[\s\S]+?hasCompletedDocumentPreview\(documentDefinition\)[\s\S]+?showCompletedDocumentPreview\(documentDefinition\)/,
-  );
-  assert.match(
-    script,
-    /const previewAvailable =\s*scanStatus === 'complete'[\s\S]+?hasCompletedDocumentPreview\(documentDefinition\)[\s\S]+?scanStatus === 'complete'[\s\S]+?\? !previewAvailable/,
-  );
-  assert.match(script, /\(busy && !sessionClosed\)/);
-  const completeSessionStart = script.indexOf(
-    'function completeSession(returnToDashboard = false)',
-  );
-  const resolveBootstrapStart = script.indexOf(
-    'async function resolveScannerBootstrap',
-    completeSessionStart,
-  );
-  const completeSessionSource = script.slice(
-    completeSessionStart,
-    resolveBootstrapStart,
-  );
-  assert.ok(
-    completeSessionStart >= 0 && resolveBootstrapStart > completeSessionStart,
-  );
-  assert.doesNotMatch(completeSessionSource, /clearCompletedCapturePreviews/);
-  assert.match(completeSessionSource, /state = 'dashboard-complete'/);
-  assert.match(
-    completeSessionSource,
-    /if \(returnToDashboard\) \{[\s\S]+?requestNaturalPresentation\(\)/,
-  );
-  assert.match(script, /documentSlotLabel\(slot\)/);
-  assert.match(script, /event\.key === 'Escape'/);
-  assert.match(
-    script,
-    /elements\.documentPreview\.inert = true;[\s\S]+?setAttribute\('aria-hidden', 'true'\)/,
-  );
-  assert.match(
-    script,
-    /elements\.documentPreview\.inert = false;[\s\S]+?removeAttribute\('aria-hidden'\)/,
-  );
-  assert.match(
-    script,
-    /function showCaptureReview\(result, consentCopy\)[\s\S]+?acceptedCapture = result;[\s\S]+?cameraStage\.hidden = true;[\s\S]+?clearCaptureProcessing\(\)/,
-  );
-  assert.match(script, /visibilitychange/);
-  assert.match(script, /function animateViewIn\(/);
-  assert.match(script, /prefersReducedMotion\(\)/);
-  assert.match(
-    script,
-    /torchEnabled = requested;[\s\S]+?torchPending = true;[\s\S]+?updateTorchUi\(\);[\s\S]+?await track\.applyConstraints/,
-  );
-  assert.match(script, /document\.addEventListener\([\s\S]+?'pointerdown'/);
-  assert.match(script, /classList\.add\('is-pressing'\)/);
-  assert.match(
-    script,
-    /event\.key === 'Enter'[\s\S]+?event\.preventDefault\(\)[\s\S]+?requestAnimationFrame\([\s\S]+?button\.click\(\)/,
-  );
-  assert.match(
-    script,
-    /visibilitychange[\s\S]+?document\.visibilityState === 'hidden'[\s\S]+?stopCamera\(\)[\s\S]+?setCameraMessage\(\s*'Kamera wird geöffnet …',[\s\S]+?void requestCamera\(\)/,
-  );
-  assert.doesNotMatch(
-    script,
-    /visibilitychange[\s\S]+?Bitte Kamera erneut öffnen[\s\S]+?startCamera\.hidden = false/,
-  );
-  assert.match(script, /pagehide/);
-  assert.match(script, /pageshow/);
-  assert.match(
-    script,
-    /function handlePageHide\(event\)[\s\S]+?event\?\.persisted === true[\s\S]+?disposeSensitiveState\(\{ clearResume: false \}\)/,
-  );
-  assert.match(
     script,
-    /function handlePageShow\(event\)[\s\S]+?event\?\.persisted !== true[\s\S]+?resumeOrRequestCamera\(\)/,
-  );
-  assert.match(
-    styles,
-    /\.id-guide\s*\{[\s\S]*?aspect-ratio:\s*85\.6\s*\/\s*53\.98/,
-  );
-  assert.match(
-    styles,
-    /\.id-guide\.is-passport\s*\{[\s\S]*?aspect-ratio:\s*125\s*\/\s*88/,
-  );
-  assert.match(
-    styles,
-    /\.id-guide\s*\{[\s\S]*?border:\s*3px solid color-mix\([\s\S]*?border-radius:\s*17px/,
-  );
-  assert.match(
-    styles,
-    /\.corner\s*\{[\s\S]*?width:\s*36px[\s\S]*?height:\s*36px[\s\S]*?border-color:\s*var\(--guide-color\)/,
-  );
-  assert.match(
-    styles,
-    /\.corner\.top-left\s*\{[\s\S]*?border-width:\s*6px 0 0 6px/,
-  );
-  assert.match(
-    styles,
-    /\.corner\.top-right\s*\{[\s\S]*?border-width:\s*6px 6px 0 0/,
-  );
-  assert.match(
-    styles,
-    /\.corner\.bottom-left\s*\{[\s\S]*?border-width:\s*0 0 6px 6px/,
-  );
-  assert.match(
-    styles,
-    /\.corner\.bottom-right\s*\{[\s\S]*?border-width:\s*0 6px 6px 0/,
-  );
-  assert.match(
-    styles,
-    /\.id-guide\.is-capture\s*\{[\s\S]*?border-color:\s*#fff/,
-  );
-  assert.doesNotMatch(styles, /guide-outline|<polygon/);
-  assert.doesNotMatch(styles, /guide-introduction|guide-hint|is-introducing/);
-  assert.doesNotMatch(script, /GuideIntroduction|is-introducing/);
-  assert.match(styles, /\.document-status\.is-in-progress/);
-  assert.match(styles, /\.document-card\.is-selected/);
-  assert.match(styles, /\.document-preview-grid\s*\{[\s\S]+?repeat\(2,/);
-  assert.match(styles, /\.document-preview-thumbnail/);
-  assert.match(
-    styles,
-    /#image-preview-image\s*\{[\s\S]+?object-fit:\s*contain/,
-  );
-  assert.match(
-    styles,
-    /\.document-card:focus-visible,[\s\S]+?\.primary:focus-visible,[\s\S]+?\.secondary:focus-visible,[\s\S]+?\.tax-id-back:focus-visible/,
-  );
-  assert.match(
-    styles,
-    /#dashboard-title:focus,[\s\S]+?#complete:focus\s*\{[\s\S]+?outline:\s*none/,
-  );
-  assert.match(
-    styles,
-    /\.document-card\.is-pressing,[\s\S]+?\.document-card\.is-activating\s*\{[\s\S]+?scale:\s*0\.975[\s\S]+?translate:\s*0 1px[\s\S]+?0 0 0 3px/,
-  );
-  assert.match(
-    styles,
-    /\.primary\.is-pressing,[\s\S]+?\.tax-id-back\.is-pressing\s*\{[\s\S]+?scale:\s*0\.975/,
-  );
-  assert.match(
-    styles,
-    /\.camera-action\.is-pressing\s*\{[\s\S]+?scale:\s*0\.965/,
-  );
-  assert.match(styles, /\.torch-toggle\.is-pending/);
-  assert.match(
-    styles,
-    /@media \(prefers-reduced-motion: reduce\)[\s\S]+?animation-duration:\s*0\.01ms !important[\s\S]+?transition-duration:\s*0\.01ms !important/,
-  );
-  assert.match(styles, /grid-auto-rows:\s*1fr/);
-  assert.match(styles, /\.document-card:not\(:disabled\):hover/);
-  assert.match(styles, /\.torch-toggle\.is-on/);
-  assert.match(
-    styles,
-    /\.document-copy strong\s*\{[\s\S]+?hyphens:\s*auto[\s\S]+?overflow-wrap:\s*anywhere/,
+    /reviewPreviewOpen\.addEventListener\('click', openReviewPreview\)/,
   );
-  const startCameraRule = styles.match(/\.start-camera\s*\{([\s\S]*?)\}/)?.[1];
-  assert.ok(startCameraRule);
-  assert.match(startCameraRule, /top:\s*max\(76px,/);
-  assert.doesNotMatch(startCameraRule, /top:\s*62%/);
-  const guideRule = styles.match(/\.id-guide\s*\{([\s\S]*?)\}/)?.[1];
-  assert.ok(guideRule);
-  assert.match(guideRule, /width:\s*min\(94dvw,\s*140dvh,\s*1100px\)/);
-  assert.match(guideRule, /top:\s*49%/);
-  assert.doesNotMatch(guideRule, /aspect-ratio:\s*53\.98\s*\/\s*85\.6/);
-  const orientationRule = styles.match(
-    /\.guide-orientation\s*\{([\s\S]*?)\}/,
-  )?.[1];
-  assert.ok(orientationRule);
-  assert.match(orientationRule, /top:\s*1%/);
-  assert.match(orientationRule, /right:\s*auto/);
-  assert.match(orientationRule, /left:\s*50%/);
-  assert.match(orientationRule, /translate\(-50%,\s*-50%\)/);
-  assert.doesNotMatch(orientationRule, /rotate\(/);
-  assert.doesNotMatch(styles, /\.id-guide\.is-passport \.guide-orientation/);
-  const previewRule = styles.match(/#preview\s*\{([\s\S]*?)\}/)?.[1];
-  assert.ok(previewRule);
-  assert.match(previewRule, /width:\s*100%/);
-  assert.match(previewRule, /height:\s*100%/);
-  assert.match(previewRule, /object-fit:\s*contain/);
-  assert.doesNotMatch(previewRule, /rotate\(90deg\)/);
   assert.match(
-    styles,
-    /\.preview-frame\.is-passport\s*\{[\s\S]*?aspect-ratio:\s*125\s*\/\s*88/,
+    styles.match(/\.preview-frame \{[\s\S]*?\n\}/)?.[0] || '',
+    /cursor: zoom-in/,
   );
+  assert.match(styles, /\.document-shutter\s*\{/);
   assert.doesNotMatch(
     styles,
-    /\.preview-frame\.is-passport #preview\s*\{[\s\S]*?rotate\(/,
-  );
-  const previewFrameRule = styles.match(
-    /\.preview-frame\s*\{([\s\S]*?)\}/,
-  )?.[1];
-  assert.ok(previewFrameRule);
-  assert.doesNotMatch(previewFrameRule, /border:\s*3px/);
-  assert.match(previewFrameRule, /width:\s*100%/);
-  assert.match(previewFrameRule, /max-width:\s*430px/);
-  assert.match(previewFrameRule, /aspect-ratio:\s*85\.6\s*\/\s*53\.98/);
-  assert.match(
-    styles,
-    /\.review\s*\{[\s\S]+?padding-left:\s*max\(16px,\s*calc\(env\(safe-area-inset-left\) \+ 12px\)\)[\s\S]+?padding-right:\s*max\(16px,\s*calc\(env\(safe-area-inset-right\) \+ 12px\)\)/,
-  );
-  assert.match(
-    styles,
-    /\.preview-frame::after\s*\{[\s\S]+?inset:\s*0[\s\S]+?border:\s*3px solid #24d28c/,
-  );
-  assert.match(
-    styles,
-    /@media \(orientation: landscape\)[\s\S]+?\.id-guide\s*\{[\s\S]+?width:\s*min\(94dvw,\s*140dvh,\s*1100px\)[\s\S]+?\.preview-frame\s*\{[\s\S]+?max-width:\s*min\(74dvw,\s*70dvh,\s*380px\)/,
-  );
-  assert.match(
-    styles,
-    /\.camera-stage\.needs-landscape \.id-guide,[\s\S]+?visibility:\s*hidden;[\s\S]+?opacity:\s*0/,
-  );
-  assert.match(styles, /\.rotate-phone\s*\{[\s\S]+?top:\s*50%/);
-  assert.match(
-    styles,
-    /@media \(orientation: landscape\)[\s\S]+?\.camera-copy\s*\{[\s\S]+?left:\s*calc\(50% \+ min\(47dvw,\s*70dvh,\s*550px\) \+ 8px\)[\s\S]+?transform:\s*translateY\(-50%\)/,
+    /\.camera-stage\.is-compact-landscape \.id-guide/,
   );
 });
 
@@ -933,52 +398,6 @@ test('secure bootstrap fragment and TTL-bound resume capsule survive only the ac
   assert.deepEqual(legacy.replacements, []);
 });
 
-test('neutral Firebase hosting is isolated and old QR links retain their fragment', async () => {
-  const [firebaseSource, projectSource, redirect] = await Promise.all([
-    readFile(new URL('firebase.json', directory), 'utf8'),
-    readFile(new URL('.firebaserc', directory), 'utf8'),
-    readFile(new URL('legacy-redirect.js', directory), 'utf8'),
-  ]);
-  const firebase = JSON.parse(firebaseSource);
-  const project = JSON.parse(projectSource);
-  assert.equal(project.projects.default, 'sicherheit-nord-aufschaltung');
-  assert.equal(firebase.hosting.site, 'sicherheit-nord-ausweisscan');
-  assert.equal(firebase.hosting.public, '.');
-  assert.ok(firebase.hosting.ignore.includes('firebase.json'));
-  assert.ok(firebase.hosting.ignore.includes('.firebaserc'));
-  assert.ok(firebase.hosting.ignore.includes('**/*.test.js'));
-  const headers = Object.fromEntries(
-    firebase.hosting.headers[0].headers.map(({ key, value }) => [key, value]),
-  );
-  assert.equal(headers['Cache-Control'], 'no-cache, no-store, must-revalidate');
-  assert.match(headers['Content-Security-Policy'], /frame-ancestors 'none'/);
-  assert.match(
-    headers['Content-Security-Policy'],
-    /script-src 'self' 'wasm-unsafe-eval'/,
-  );
-  assert.match(headers['Content-Security-Policy'], /worker-src 'self'/);
-  assert.equal(firebase.hosting.headers[1].source, '/ocr-v1/**');
-  assert.equal(
-    firebase.hosting.headers[1].headers.find(
-      ({ key }) => key === 'Cache-Control',
-    )?.value,
-    'public, max-age=31536000, immutable',
-  );
-  assert.equal(
-    headers['Permissions-Policy'],
-    'camera=(self), microphone=(), geolocation=()',
-  );
-  assert.equal(headers['Referrer-Policy'], 'no-referrer');
-  assert.equal(headers['X-Content-Type-Options'], 'nosniff');
-  assert.equal(headers['X-Frame-Options'], 'DENY');
-  assert.match(redirect, /sicherheit-nord-programming\.github\.io/);
-  assert.match(redirect, /sicherheit-nord-ausweisscan\.web\.app/);
-  assert.match(redirect, /destination\.search = window\.location\.search/);
-  assert.match(redirect, /destination\.hash = window\.location\.hash/);
-  assert.match(redirect, /window\.__SN_SCANNER_REDIRECTING__ = true/);
-  assert.match(redirect, /window\.location\.replace\(destination\.href\)/);
-});
-
 test('a dashboard return detaches an in-flight camera request from the next document', async () => {
   const scannerUrl = new URL('scanner.js', directory);
   const scannerCoreUrl = new URL('scanner-core.js', directory).href;
@@ -994,28 +413,54 @@ export function recognizeDocumentCanvas() {
 export function cancelDocumentRecognition() { return Promise.resolve(); }
 export function disposeDocumentRecognizer() { return Promise.resolve(); }
 `).toString('base64')}`;
+  const fileCaptureStubUrl = `data:text/javascript;base64,${Buffer.from(`
+export async function pickPhoneFiles() { return null; }
+export async function preloadPhoneFileRenderer() {}
+export async function renderPhoneFile() { throw new Error('not used'); }
+`).toString('base64')}`;
   const relayClientUrl = new URL('relay-client.js', directory).href;
+  const documentDetectorUrl = new URL('document-detector.js', directory).href;
+  const documentScannerControllerUrl = new URL(
+    'document-scanner-controller.js',
+    directory,
+  ).href;
   const source = await readFile(scannerUrl, 'utf8');
   const instrumentedSource = source
     .replace(
-      "from './scanner-core.js?v=20261018-readable-glare-v39';",
+      "from './scanner-core.js?v=20261130-scan-app-v36';",
       `from ${JSON.stringify(scannerCoreUrl)};`,
     )
     .replace(
-      "from './document-recognizer-core.js?v=20261014-document-allowlist-v26';",
+      "from './document-recognizer-core.js?v=20261130-scan-app-v36';",
       `from ${JSON.stringify(documentRecognizerCoreUrl)};`,
     )
     .replace(
-      "from './document-recognizer.js?v=20261016-resume-v35';",
+      "from './document-recognizer.js?v=20261130-scan-app-v36';",
       `from ${JSON.stringify(documentRecognizerStubUrl)};`,
     )
     .replace(
-      "from './relay-client.js?v=20261016-resume-v35';",
+      "from './relay-client.js?v=20261130-scan-app-v36';",
       `from ${JSON.stringify(relayClientUrl)};`,
     )
     .replace(
-      '    frozenCapture = freezeGuidedVideoFrame();',
-      '    frozenCapture = globalThis.__scannerTestFreezeCapture();',
+      "from './file-capture.js?v=20261130-scan-app-v36';",
+      `from ${JSON.stringify(fileCaptureStubUrl)};`,
+    )
+    .replace(
+      "from './document-detector.js?v=20261130-scan-app-v36';",
+      `from ${JSON.stringify(documentDetectorUrl)};`,
+    )
+    .replace(
+      "from './document-scanner-controller.js?v=20261130-scan-app-v36';",
+      `from ${JSON.stringify(documentScannerControllerUrl)};`,
+    )
+    .replace(
+      '    frozenCapture = freezeGuidedVideoFrame(guideWasGreen);',
+      '    frozenCapture = globalThis.__scannerTestFreezeCapture(guideWasGreen);',
+    )
+    .replace(
+      '      await waitForTorchUiPaint();',
+      '      await globalThis.__scannerTestWaitForTorchUiPaint();',
     )
     .replace(
       /    const result = await produceCapture\(\r?\n      frozenCapture,\r?\n      capturedCameraGeneration,\r?\n    \);/,
@@ -1025,24 +470,35 @@ export function disposeDocumentRecognizer() { return Promise.resolve(); }
     );`,
     )
     .replace(
-      /\n(?:if \(!window\.__SN_SCANNER_REDIRECTING__\) )?void start\(\);\s*$/,
+      /\nvoid start\(\);\s*$/,
       `
 export {
   advanceAfterFinalizedDocumentSlot,
+  advanceWizard,
   backToDashboard,
-  captureAutomatically,
+  chooseWizardCamera,
+  chooseWizardDocumentFile,
+  chooseWizardFileUpload,
+  chooseWizardMediaFile,
+  finishDocumentSession,
+  capturePhoto,
   handlePageHide,
   handlePageShow,
+  markResumeAlreadyAvailable,
   phoneViewportIsLandscape,
   requestCamera,
-  requestLandscapeCameraPresentation,
   requestNaturalPresentation,
   requestPortraitPostCapturePresentation,
+  repeatCapture,
   requiresPostCaptureDocumentChecks,
+  requiresStrictQualityCheck,
   resetTorchState,
+  wizardFileConsentCopy,
   retryRejectedCapture,
   setTorch,
+  setCameraViewportMode,
   startDocument,
+  startNumberEntry,
   stopCamera,
   updatePhoneOrientation,
 };
@@ -1062,9 +518,28 @@ export function orientationLifecycleState() {
     countdown: elements.countdown.textContent,
   };
 }
+export function cameraViewportLifecycleState() {
+  return {
+    locked: cameraViewportLocked,
+    viewportContent: elements.viewportMeta.attributes.get('content'),
+    width: elements.cameraStage.style['--camera-viewport-width'],
+    height: elements.cameraStage.style['--camera-viewport-height'],
+    landscape: elements.cameraStage.classList.contains('is-landscape'),
+    compact: elements.cameraStage.classList.contains('is-compact-landscape'),
+  };
+}
+export function numberEntryStageState() {
+  return {
+    headingHidden: elements.taxIdTitle.parentElement.hidden,
+    title: elements.taxIdTitle.textContent,
+    label: elements.taxIdInputLabel.textContent,
+    formHidden: elements.taxIdForm.hidden,
+  };
+}
 export function prepareDashboardLifecycleTest() {
   protocolVersion = '2';
   captureMode = 'documents-v2';
+  documentSetVersion = 4;
   sessionClaimed = true;
   sessionClosed = false;
   pendingConfirm = false;
@@ -1072,10 +547,166 @@ export function prepareDashboardLifecycleTest() {
   selectionLocked = false;
   selectedDocumentIds.clear();
   completedSlots.clear();
+  deferredDocumentIds.clear();
+  alreadyAvailableDocumentIds.clear();
   elements.dashboard.hidden = false;
   elements.complete.hidden = true;
   state = 'dashboard';
   renderDashboard();
+}
+export function wizardChromeState() {
+  return {
+    titleHidden: elements.dashboardTitle.classList.contains('visually-hidden'),
+    title: elements.dashboardTitle.textContent,
+    instructionHidden: elements.wizardInstruction.hidden,
+    instruction: elements.wizardInstruction.textContent,
+  };
+}
+export function wizardFileSourceState() {
+  return {
+    hidden: elements.wizardFileSources.hidden,
+    expanded: elements.wizardFile.attributes.get('aria-expanded'),
+  };
+}
+export function prepareGreenShutterTest(stream) {
+  prepareAutomaticCaptureLifecycleTest(stream);
+  documentAutoCaptureState = {
+    ...documentAutoCaptureState,
+    visible: true,
+    ready: true,
+    progress: 1,
+  };
+}
+export function prepareIdentityOnlyDashboardTest(slots = []) {
+  protocolVersion = '2';
+  captureMode = 'documents-v2';
+  documentSetVersion = 5;
+  sessionClaimed = true;
+  sessionClosed = false;
+  pendingConfirm = false;
+  busy = false;
+  selectionLocked = false;
+  wizardIndex = 0;
+  selectedDocumentIds.clear();
+  completedSlots.clear();
+  deferredDocumentIds.clear();
+  alreadyAvailableDocumentIds.clear();
+  for (const slot of slots) completedSlots.add(slot);
+  elements.dashboard.hidden = false;
+  elements.complete.hidden = true;
+  state = 'dashboard';
+  renderDashboard();
+}
+export function prepareHiringWizardTest(version, index, slots = []) {
+  protocolVersion = '2';
+  captureMode = 'documents-v2';
+  documentSetVersion = version;
+  sessionClaimed = true;
+  sessionClosed = false;
+  pendingConfirm = false;
+  busy = false;
+  selectionLocked = false;
+  wizardIndex = index;
+  selectedDocumentIds.clear();
+  completedSlots.clear();
+  deferredDocumentIds.clear();
+  alreadyAvailableDocumentIds.clear();
+  for (const slot of slots) completedSlots.add(slot);
+  elements.dashboard.hidden = false;
+  elements.complete.hidden = true;
+  state = 'dashboard';
+  renderDashboard();
+}
+export function hiringWizardState() {
+  return {
+    availableDocumentIds: availableDocuments().map(({ id }) => id),
+    currentDocumentId: currentWizardDocument()?.id ?? null,
+    progress: elements.wizardProgress.textContent,
+    methodsHidden: elements.wizardMethods.hidden,
+    taxTypeHidden: elements.wizardTaxType.hidden,
+    nextHidden: elements.wizardNext.hidden,
+    nextDisabled: elements.wizardNext.disabled,
+    nextText: elements.wizardNext.textContent,
+    instructionHidden: elements.wizardInstruction.hidden,
+    slotTitle: SLOT_PROFILES['police-certificate'].title,
+    slotAspectRatio: SLOT_PROFILES['police-certificate'].aspectRatio,
+  };
+}
+export function hiringWizardControlsState() {
+  return {
+    currentDocumentId: currentWizardDocument()?.id ?? null,
+    cameraText: elements.wizardCamera.textContent,
+    fileText: elements.wizardFile.textContent,
+    numberHidden: elements.wizardTaxType.hidden,
+    numberText: elements.wizardTaxType.textContent,
+    instructionHidden: elements.wizardInstruction.hidden,
+    instruction: elements.wizardInstruction.textContent,
+    alreadyAvailableHidden: elements.wizardAlreadyAvailable.hidden,
+  };
+}
+export function confirmableCompletedSlotsState() {
+  return confirmableCompletedSlots();
+}
+export function wizardChoiceState() {
+  const current = currentWizardDocument();
+  const target = current ? wizardTargetSlot(current) : null;
+  const profile = target ? profileForSlot(target) : null;
+  return {
+    hidden: true,
+    label: null,
+    primary: null,
+    alternative: null,
+    primaryChecked: null,
+    alternativeChecked: null,
+    instruction: elements.wizardInstruction.hidden
+      ? ''
+      : elements.wizardInstruction.textContent,
+    targetSlot: target,
+    targetTitle: profile?.title ?? null,
+    targetAspectRatio: profile?.aspectRatio ?? null,
+    targetSourceAspectRange: profile?.sourceAspectRange
+      ? [...profile.sourceAspectRange]
+      : null,
+    targetWholeCard: profile?.wholeCard ?? null,
+  };
+}
+export function cameraTargetSlotForTest(documentId) {
+  const definition = availableDocuments().find(({ id }) => id === documentId);
+  return definition ? cameraTargetSlot(definition) : null;
+}
+export function documentSlotLabelForTest(slot) {
+  return documentSlotLabel(slot);
+}
+export function claimedSlotsAcceptedForTest(slots) {
+  return claimedSlotsBelongToSession(slots);
+}
+export function reviewControlsState() {
+  return {
+    reviewHidden: elements.review.hidden,
+    title: elements.reviewTitle.textContent,
+    consent: elements.consentLabel.textContent,
+    confirmText: elements.useCapture.textContent,
+    repeatText: elements.repeatCapture.textContent,
+  };
+}
+export function advanceIdentityOnlyDashboardTest() {
+  wizardIndex = Math.min(wizardIndex + 1, availableDocuments().length);
+  renderDashboard();
+}
+export function backWizardForTest() {
+  wizardIndex = Math.max(0, wizardIndex - 1);
+  renderDashboard();
+}
+export function identityOnlyDashboardState() {
+  return {
+    availableDocumentIds: availableDocuments().map(({ id }) => id),
+    currentDocumentId: currentWizardDocument()?.id ?? null,
+    backHidden: elements.wizardBack.hidden,
+    nextHidden: elements.wizardNext.hidden,
+    nextText: elements.wizardNext.textContent,
+    finishHidden: elements.documentFinish.hidden,
+    finishDisabled: elements.finishSession.disabled,
+  };
 }
 export function preparePreclaimLifecycleTest() {
   protocolVersion = '2';
@@ -1099,6 +730,7 @@ export function prepareCompletedIdentityDocumentTest() {
   selectedDocumentIds.clear();
   selectedDocumentIds.add('identity-card');
   completedSlots.clear();
+  deferredDocumentIds.clear();
   completedSlots.add('id-front');
   elements.dashboard.hidden = true;
   elements.complete.hidden = true;
@@ -1113,9 +745,16 @@ export function preparePendingConfirmDashboardTest() {
   selectionLocked = false;
   selectedDocumentIds.clear();
   completedSlots.clear();
+  deferredDocumentIds.clear();
   completedSlots.add('id-front');
   completedSlots.add('id-back');
   state = 'dashboard';
+  renderDashboard();
+}
+export function prepareFinalConfirmationRetryTest() {
+  preparePendingConfirmDashboardTest();
+  wizardIndex = availableDocuments().length;
+  endpoint = 'https://script.google.com/macros/s/test/exec';
   renderDashboard();
 }
 export function documentLifecycleState() {
@@ -1156,6 +795,32 @@ export function prepareAutomaticCaptureLifecycleTest(stream) {
   elements.cameraStage.hidden = false;
   elements.captureProcessing.hidden = true;
   elements.review.hidden = true;
+  latestDocumentDetection = {
+    corners: [
+      { x: 20, y: 20 },
+      { x: 260, y: 20 },
+      { x: 260, y: 160 },
+      { x: 20, y: 160 },
+    ],
+    frameWidth: 280,
+    frameHeight: 180,
+    confidence: 1,
+    aspect: 85.6 / 53.98,
+    capturedAt: performance.now(),
+  };
+  documentAutoCaptureState = {
+    ...createDocumentAutoCaptureState(),
+    corners: latestDocumentDetection.corners,
+    visible: true,
+    ready: false,
+    progress: 0,
+  };
+}
+export function captureProcessingStatusText() {
+  return elements.captureProcessingStatus.textContent;
+}
+export function wholeCardProfileForTest(slot) {
+  return profileForSlot(slot);
 }
 export function automaticCaptureLifecycleState() {
   return {
@@ -1182,35 +847,14 @@ export function presentationLifecycleState() {
 export function waitForPresentationQueue() {
   return cameraPresentationQueue;
 }
-export function prepareLiveCaptureProgressTest() {
-  state = 'scanning';
-  sessionClosed = false;
-  holdState = createHoldState();
-  lastPositionedBox = null;
-  setGuide(false);
-  elements.countdown.textContent = '';
-  elements.cameraStatus.textContent = activeProfile().instruction;
-}
-export function advanceLiveCaptureProgressTest(observation, timestamp) {
-  const valid = applyLiveObservation(observation, timestamp, {
-    width: 480,
-    height: 270,
-  });
-  return {
-    valid,
-    ready: shouldCaptureAutomatically(observation),
-    green: elements.idGuide.classList.contains('is-green'),
-    red: elements.idGuide.classList.contains('is-red'),
-    countdown: elements.countdown.textContent,
-    status: elements.cameraStatus.textContent,
-  };
-}
 export function prepareTorchLifecycleTest(track, enabled = false) {
   torchOperationId += 1;
   activeVideoTrack = track;
   torchSupported = true;
   torchEnabled = enabled;
+  torchDesired = enabled;
   torchPending = false;
+  torchTransitionPromise = null;
   updateTorchUi();
 }
 export function torchLifecycleState() {
@@ -1226,12 +870,15 @@ export function torchLifecycleState() {
     ariaBusy: elements.torchToggle.attributes.get('aria-busy'),
   };
 }
+export {
+  handleTorchClick,
+  handleTorchPointerDown,
+  handleTorchTouchEnd,
+  handleTorchTouchStart,
+};
 `,
     );
-  assert.doesNotMatch(
-    instrumentedSource,
-    /\n(?:if \(!window\.__SN_SCANNER_REDIRECTING__\) )?void start\(\);\s*$/,
-  );
+  assert.doesNotMatch(instrumentedSource, /\nvoid start\(\);\s*$/);
   assert.match(
     instrumentedSource,
     /globalThis\.__scannerTestProduceCapture/,
@@ -1240,6 +887,7 @@ export function torchLifecycleState() {
 
   const originalGlobals = new Map(
     [
+      'fetch',
       'cancelAnimationFrame',
       'document',
       'HTMLButtonElement',
@@ -1251,6 +899,7 @@ export function torchLifecycleState() {
       'window',
       '__scannerTestFreezeCapture',
       '__scannerTestProduceCapture',
+      '__scannerTestWaitForTorchUiPaint',
     ].map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]),
   );
   const defineGlobal = (name, value) =>
@@ -1283,6 +932,14 @@ export function torchLifecycleState() {
   const element = (id) => {
     if (!elements.has(id)) {
       const attributes = new Map();
+      const style = {
+        setProperty(name, value) {
+          this[name] = String(value);
+        },
+        removeProperty(name) {
+          delete this[name];
+        },
+      };
       const value = {
         attributes,
         checked: false,
@@ -1290,8 +947,14 @@ export function torchLifecycleState() {
         disabled: false,
         firstElementChild: { style: {} },
         focus() {},
+        getBoundingClientRect: () => ({
+          width: 844,
+          height: 390,
+          left: 0,
+          top: 0,
+        }),
         hidden: false,
-        parentElement: { classList: classList() },
+        parentElement: { classList: classList(), style: {} },
         pause() {},
         removeAttribute(name) {
           attributes.delete(name);
@@ -1301,7 +964,7 @@ export function torchLifecycleState() {
           attributes.set(name, String(value));
         },
         addEventListener() {},
-        style: {},
+        style,
         textContent: '',
       };
       if (id === 'camera') {
@@ -1309,11 +972,14 @@ export function torchLifecycleState() {
           play: async () => {},
           readyState: 2,
           srcObject: null,
-          videoHeight: 1_920,
-          videoWidth: 1_080,
+          videoHeight: 1_080,
+          videoWidth: 1_920,
         });
       }
-      if (id === 'document-list') value.querySelector = () => null;
+      if (id === 'document-list') {
+        value.querySelector = () => null;
+        value.querySelectorAll = () => [];
+      }
       elements.set(id, value);
     }
     return elements.get(id);
@@ -1334,10 +1000,14 @@ export function torchLifecycleState() {
     }
     return predicate();
   };
-  const createStream = () => {
+  const createStream = (capabilities = {}) => {
+    const appliedConstraints = [];
     const track = {
-      applyConstraints: async () => {},
-      getCapabilities: () => ({}),
+      appliedConstraints,
+      applyConstraints: async (constraints) => {
+        appliedConstraints.push(constraints);
+      },
+      getCapabilities: () => capabilities,
       readyState: 'live',
       stopCalls: 0,
       stop() {
@@ -1355,7 +1025,6 @@ export function torchLifecycleState() {
   const thirdCamera = deferred();
   const hiddenCamera = deferred();
   const resumedCamera = deferred();
-  const retryCamera = deferred();
   const bfcacheCamera = deferred();
   const pendingCameras = [
     firstCamera,
@@ -1363,10 +1032,10 @@ export function torchLifecycleState() {
     thirdCamera,
     hiddenCamera,
     resumedCamera,
-    retryCamera,
     bfcacheCamera,
   ];
   let getUserMediaCalls = 0;
+  const getUserMediaConstraints = [];
   let animationFrameCalls = 0;
   const orientationLockModes = [];
   let rejectPortraitLock = false;
@@ -1385,7 +1054,18 @@ export function torchLifecycleState() {
       return {
         height: 0,
         width: 0,
-        getContext: () => ({ drawImage() {} }),
+        getContext: () => ({
+          drawImage() {},
+          fillRect() {},
+          fillText() {},
+        }),
+        toBlob(callback) {
+          callback(
+            new Blob([Uint8Array.from([0xff, 0xd8, 0xff, 0xd9])], {
+              type: 'image/jpeg',
+            }),
+          );
+        },
         toDataURL: () => 'data:image/jpeg;base64,ZmFrZQ==',
       };
     },
@@ -1418,14 +1098,17 @@ export function torchLifecycleState() {
       stageSize: { width: 844, height: 390 },
       guideRect: { x: 102, y: 48, width: 640, height: 294 },
     };
-    defineGlobal('__scannerTestFreezeCapture', () => {
+    const freezeLiveQualified = [];
+    defineGlobal('__scannerTestFreezeCapture', (liveQualified) => {
       frozenFrameCalls += 1;
+      freezeLiveQualified.push(liveQualified);
       return frozenCapture;
     });
     defineGlobal('__scannerTestProduceCapture', () => {
       captureProcessingCalls += 1;
       return captureProcessor.promise;
     });
+    defineGlobal('__scannerTestWaitForTorchUiPaint', () => Promise.resolve());
     defineGlobal('cancelAnimationFrame', () => {});
     defineGlobal('requestAnimationFrame', () => {
       animationFrameCalls += 1;
@@ -1447,8 +1130,9 @@ export function torchLifecycleState() {
         return true;
       },
       mediaDevices: {
-        getSupportedConstraints: () => ({}),
-        getUserMedia: () => {
+        getSupportedConstraints: () => ({ resizeMode: true, zoom: true }),
+        getUserMedia: (constraints) => {
+          getUserMediaConstraints.push(structuredClone(constraints));
           const pending = pendingCameras[getUserMediaCalls];
           getUserMediaCalls += 1;
           assert.ok(pending, 'unexpected additional camera request');
@@ -1485,108 +1169,121 @@ export function torchLifecycleState() {
         liveQualified: true,
       }),
       false,
-      'a frame that held the green live gate must skip the redundant OCR hard gate',
+      'automated OCR must never reject a user-reviewed scan',
     );
     assert.equal(
       scanner.requiresPostCaptureDocumentChecks({
         slot: 'id-front',
         liveQualified: false,
       }),
-      true,
-      'a non-live fallback must keep document presence and OCR checks',
+      false,
+      'a manual capture must also reach the review screen',
+    );
+    for (const slot of [
+      'id-back',
+      'passport-data',
+      'health-front',
+      'police-certificate',
+      'resume',
+    ]) {
+      assert.equal(
+        scanner.requiresPostCaptureDocumentChecks({
+          slot,
+          liveQualified: false,
+        }),
+        false,
+      );
+    }
+    assert.equal(
+      scanner.requiresStrictQualityCheck({
+        slot: 'id-front',
+        liveQualified: false,
+      }),
+      false,
+      'sharpness is decided by the applicant in the large preview',
+    );
+    assert.equal(
+      scanner.requiresStrictQualityCheck({
+        slot: 'id-front',
+        liveQualified: true,
+      }),
+      false,
     );
     assert.equal(
       scanner.requiresPostCaptureDocumentChecks({
         slot: 'tax-id',
         liveQualified: true,
       }),
-      true,
-      'the tax-ID path must keep OCR even after a live capture',
+      false,
+      'the tax-ID photo must not be rejected by OCR either',
     );
+    // Every document profile uses the adaptive corner scanner. The former
+    // fixed-card crop and duplicate whole-card gate are no longer needed.
+    for (const slot of [
+      'id-front',
+      'id-back',
+      'health-front',
+      'health-back',
+      'bank-card',
+      'driving-license-front',
+      'driving-license-back',
+      'identity-document-000001',
+      'identity-document-000002',
+      'identity-document-000003',
+    ]) {
+      const profile = scanner.wholeCardProfileForTest(slot);
+      assert.equal(profile.autoScan, true, slot);
+      assert.equal(profile.wholeCard, false, slot);
+    }
+    for (const slot of [
+      'passport-data',
+      'passport-photo',
+      'tax-id',
+      'resume',
+      'police-certificate',
+      'registration-certificate',
+      'social-security-number',
+      'tax-number',
+    ]) {
+      const profile = scanner.wholeCardProfileForTest(slot);
+      assert.equal(profile.wholeCard, false, slot);
+      assert.equal(profile.autoScan, slot !== 'passport-photo', slot);
+    }
     const firstStream = createStream();
-    const secondStream = createStream();
-
-    const positionedDocument = {
-      positioned: true,
-      documentPresent: true,
-      reason: 'Dokument erkannt. Position passt. Bitte ruhig halten.',
-      box: { x: 40, y: 30, width: 400, height: 210 },
-    };
-    scanner.prepareLiveCaptureProgressTest();
-    assert.deepEqual(
-      scanner.advanceLiveCaptureProgressTest(positionedDocument, 0),
-      {
-        valid: true,
-        ready: false,
-        green: true,
-        red: false,
-        countdown: 3,
-        status: 'Bitte stillhalten · Aufnahme in 3 …',
-      },
-    );
-    assert.equal(
-      scanner.advanceLiveCaptureProgressTest(positionedDocument, 1_001)
-        .countdown,
-      2,
-    );
-    assert.equal(
-      scanner.advanceLiveCaptureProgressTest(positionedDocument, 2_001)
-        .countdown,
-      1,
-    );
-    const completedHold = scanner.advanceLiveCaptureProgressTest(
-      positionedDocument,
-      3_000,
-    );
-    assert.equal(completedHold.ready, true);
-    assert.equal(completedHold.green, true);
-    const missingDocument = scanner.advanceLiveCaptureProgressTest(
-      {
-        positioned: false,
-        documentPresent: false,
-        reason:
-          'Kein Dokument erkannt. Bitte nur den Ausweis oder Pass in den Rahmen halten.',
-        box: null,
-      },
-      3_150,
-    );
-    assert.deepEqual(missingDocument, {
-      valid: true,
-      ready: true,
-      green: true,
-      red: false,
-      countdown: '',
-      status: 'Aufnahme wird erstellt …',
-    });
-    const missingBeyondGrace = scanner.advanceLiveCaptureProgressTest(
-      {
-        positioned: false,
-        documentPresent: false,
-        reason:
-          'Kein Dokument erkannt. Bitte nur den Ausweis oder Pass in den Rahmen halten.',
-        box: null,
-      },
-      3_701,
-    );
-    assert.deepEqual(missingBeyondGrace, {
-      valid: false,
-      ready: false,
-      green: false,
-      red: true,
-      countdown: '',
-      status: 'Ausweis vollständig in den Rahmen halten.',
+    const secondStream = createStream({
+      focusMode: ['continuous'],
+      zoom: { min: 1, max: 8, step: 0.1 },
     });
 
     scanner.prepareOrientationLifecycleTest();
     assert.equal(scanner.phoneViewportIsLandscape(), true);
+    scanner.setCameraViewportMode(true);
+    assert.deepEqual(scanner.cameraViewportLifecycleState(), {
+      locked: true,
+      viewportContent:
+        'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, shrink-to-fit=no, viewport-fit=cover',
+      width: '844px',
+      height: '390px',
+      landscape: true,
+      compact: true,
+    });
     defineGlobal('innerHeight', 844);
     defineGlobal('innerWidth', 390);
-    assert.equal(scanner.updatePhoneOrientation(), false);
+    assert.equal(scanner.updatePhoneOrientation(), true);
     assert.deepEqual(scanner.orientationLifecycleState(), {
       landscape: false,
-      needsLandscape: true,
-      promptHidden: false,
-      countdown: '',
+      needsLandscape: false,
+      promptHidden: true,
+      countdown: '3',
+    });
+    assert.deepEqual(scanner.cameraViewportLifecycleState(), {
+      locked: true,
+      viewportContent:
+        'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, shrink-to-fit=no, viewport-fit=cover',
+      width: '390px',
+      height: '844px',
+      landscape: false,
+      compact: false,
     });
     defineGlobal('innerHeight', 390);
     defineGlobal('innerWidth', 844);
@@ -1595,10 +1292,580 @@ export function torchLifecycleState() {
       landscape: true,
       needsLandscape: false,
       promptHidden: true,
-      countdown: '',
+      countdown: '3',
+    });
+    scanner.setCameraViewportMode(false);
+    assert.equal(
+      scanner.cameraViewportLifecycleState().viewportContent,
+      'width=device-width, initial-scale=1, shrink-to-fit=no, viewport-fit=cover',
+    );
+
+    // Set 6 (laptop with Führungszeugnis): the certificate is step 5 of 6,
+    // directly after the Steuer-ID and before the CV, and can stay open.
+    const setSixDocumentIds = [
+      'identity-card',
+      'passport',
+      'health-card',
+      'tax-id',
+      'police-certificate',
+      'resume',
+    ];
+    scanner.prepareHiringWizardTest(6, 4);
+    assert.deepEqual(scanner.hiringWizardState(), {
+      availableDocumentIds: setSixDocumentIds,
+      currentDocumentId: 'police-certificate',
+      progress: 'Dokument 5 von 6',
+      methodsHidden: false,
+      taxTypeHidden: true,
+      nextHidden: false,
+      nextDisabled: false,
+      nextText: 'Später nachreichen',
+      instructionHidden: true,
+      slotTitle: 'Führungszeugnis',
+      slotAspectRatio: 210 / 297,
+    });
+    const cameraChooser = topLevelFunction(
+      source,
+      'function chooseWizardCamera(',
+    );
+    assert.ok(cameraChooser);
+    assert.match(cameraChooser, /startDocument\(current\.id\)/);
+    assert.doesNotMatch(cameraChooser, /wizardCameraInput\.click\(\)/);
+    assert.equal(
+      scanner.wizardFileConsentCopy('police-certificate', {
+        pdfBytes: new Uint8Array(1),
+      }),
+      'Die erste PDF-Seite wird als Vorschau angezeigt. Bitte bestätigen Sie die Übertragung des vollständigen Führungszeugnisses.',
+    );
+    assert.equal(
+      scanner.wizardFileConsentCopy('resume', { pdfBytes: new Uint8Array(1) }),
+      'Die erste PDF-Seite wird als Vorschau angezeigt. Bitte bestätigen Sie die Übertragung des vollständigen Lebenslaufs.',
+    );
+    for (const [slot, result] of [
+      ['police-certificate', { pdfBytes: null }],
+      ['tax-id', { pdfBytes: new Uint8Array(1) }],
+    ]) {
+      assert.equal(
+        scanner.wizardFileConsentCopy(slot, result),
+        'Bitte prüfen Sie, ob das Dokument vollständig und gut lesbar ist.',
+      );
+    }
+    scanner.prepareHiringWizardTest(6, 5, ['police-certificate']);
+    assert.equal(scanner.hiringWizardState().currentDocumentId, 'resume');
+    assert.equal(scanner.hiringWizardState().progress, 'Dokument 6 von 6');
+    scanner.prepareHiringWizardTest(6, 6, ['police-certificate']);
+    assert.equal(scanner.hiringWizardState().currentDocumentId, null);
+    assert.equal(
+      scanner.documentLifecycleState().finishDisabled,
+      false,
+      'a transferred Führungszeugnis alone may finish the session',
+    );
+    scanner.prepareHiringWizardTest(10, 11);
+    assert.equal(scanner.hiringWizardState().currentDocumentId, null);
+    assert.equal(scanner.hiringWizardState().instructionHidden, true);
+    assert.equal(scanner.documentLifecycleState().finishHidden, false);
+    assert.equal(scanner.documentLifecycleState().finishDisabled, false);
+    // Set 4 laptops keep their five steps without the Führungszeugnis.
+    scanner.prepareHiringWizardTest(4, 4);
+    assert.deepEqual(
+      scanner.hiringWizardState().availableDocumentIds,
+      setSixDocumentIds.filter((id) => id !== 'police-certificate'),
+    );
+    assert.equal(scanner.hiringWizardState().currentDocumentId, 'resume');
+    assert.equal(scanner.hiringWizardState().progress, 'Dokument 5 von 5');
+
+    const setEightDocumentIds = [
+      'identity-document',
+      'passport-photo',
+      'health-card',
+      'bank-card',
+      'registration-certificate',
+      'social-security-number',
+      'tax-number',
+      'driving-license',
+      'police-certificate',
+      'resume',
+    ];
+    scanner.prepareHiringWizardTest(9, 0);
+    assert.deepEqual(
+      scanner.hiringWizardState().availableDocumentIds,
+      setEightDocumentIds,
+    );
+    scanner.prepareHiringWizardTest(9, 0, ['identity-document-000001']);
+    assert.deepEqual(scanner.hiringWizardControlsState(), {
+      currentDocumentId: 'identity-document',
+      cameraText: 'Mit Kamera scannen',
+      fileText: 'Datei hochladen',
+      numberHidden: true,
+      numberText: 'Nummer eingeben',
+      instructionHidden: true,
+      instruction: '',
+      alreadyAvailableHidden: true,
+    });
+
+    // Identity pages continue without a chooser: first the back, then the
+    // front and back of every additional document. "Weiter" leaves the
+    // repeatable identity step at any point.
+    const identityTarget = (overrides) => ({
+      hidden: true,
+      label: null,
+      primary: null,
+      alternative: null,
+      primaryChecked: null,
+      alternativeChecked: null,
+      instruction: '',
+      targetSlot: 'identity-document-000002',
+      targetTitle: 'Ausweis – Rückseite',
+      targetAspectRatio: 85.6 / 53.98,
+      targetSourceAspectRange: null,
+      targetWholeCard: false,
+      ...overrides,
+    });
+    for (const version of [7, 8, 9, 10]) {
+      scanner.prepareHiringWizardTest(version, 0);
+      assert.equal(scanner.wizardChoiceState().hidden, true);
+      assert.equal(
+        scanner.wizardChoiceState().targetSlot,
+        'identity-document-000001',
+      );
+      scanner.prepareHiringWizardTest(version, 0, ['identity-document-000001']);
+      assert.deepEqual(scanner.wizardChoiceState(), identityTarget());
+      assert.equal(
+        scanner.cameraTargetSlotForTest('identity-document'),
+        'identity-document-000002',
+      );
+    }
+    // A full first card, then a residence permit card with front and back.
+    scanner.prepareHiringWizardTest(10, 0, [
+      'identity-document-000001',
+      'identity-document-000002',
+    ]);
+    assert.deepEqual(
+      scanner.wizardChoiceState(),
+      identityTarget({
+        targetSlot: 'identity-document-000003',
+        targetTitle: 'Ausweis – Zusatzdokument 1',
+      }),
+    );
+    assert.equal(
+      scanner.cameraTargetSlotForTest('identity-document'),
+      'identity-document-000003',
+      'the adaptive scanner opens the same page as the file upload',
+    );
+    scanner.advanceAfterFinalizedDocumentSlot('identity-document-000003');
+    assert.equal(
+      scanner.hiringWizardState().currentDocumentId,
+      'identity-document',
+    );
+    assert.deepEqual(
+      scanner.wizardChoiceState(),
+      identityTarget({
+        targetSlot: 'identity-document-000004',
+        targetTitle: 'Ausweis – Zusatzdokument 1 (Rückseite)',
+      }),
+    );
+    assert.equal(
+      scanner.cameraTargetSlotForTest('identity-document'),
+      'identity-document-000004',
+    );
+    scanner.advanceAfterFinalizedDocumentSlot('identity-document-000004');
+    assert.equal(
+      scanner.wizardChoiceState().targetSlot,
+      'identity-document-000005',
+    );
+    assert.equal(scanner.wizardChoiceState().instruction, '');
+    assert.deepEqual(
+      [
+        'identity-document-000001',
+        'identity-document-000002',
+        'identity-document-000003',
+        'identity-document-000004',
+        'identity-document-000005',
+      ].map((slot) => scanner.documentSlotLabelForTest(slot)),
+      [
+        'Vorderseite oder Datenseite',
+        'Rückseite',
+        'Zusätzliches Ausweisdokument 1',
+        'Zusätzliches Ausweisdokument 1 (Rückseite)',
+        'Zusätzliches Ausweisdokument 2',
+      ],
+    );
+    // Leaving and returning does not insert a choice or alter the next page.
+    scanner.prepareHiringWizardTest(10, 0, ['identity-document-000001']);
+    assert.deepEqual(scanner.wizardChoiceState(), identityTarget());
+    scanner.advanceWizard();
+    assert.equal(
+      scanner.hiringWizardState().currentDocumentId,
+      'passport-photo',
+    );
+    scanner.backWizardForTest();
+    assert.deepEqual(scanner.wizardChoiceState(), identityTarget());
+    // Back sides keep the tolerant reflection check and the back instruction.
+    assert.equal(
+      scanner.wholeCardProfileForTest('identity-document-000004').instruction,
+      scanner.wholeCardProfileForTest('identity-document-000002').instruction,
+    );
+    assert.notEqual(
+      scanner.wholeCardProfileForTest('identity-document-000003').instruction,
+      scanner.wholeCardProfileForTest('identity-document-000004').instruction,
+    );
+
+    scanner.prepareHiringWizardTest(9, 1);
+    assert.deepEqual(scanner.hiringWizardControlsState(), {
+      currentDocumentId: 'passport-photo',
+      cameraText: 'Foto aufnehmen',
+      fileText: 'Foto hochladen',
+      numberHidden: true,
+      numberText: 'Nummer eingeben',
+      instructionHidden: true,
+      instruction: '',
+      alreadyAvailableHidden: true,
+    });
+    let selfieInputClicks = 0;
+    element('wizard-selfie-input').click = () => {
+      selfieInputClicks += 1;
+    };
+    const cameraRequestsBeforeSelfie = getUserMediaCalls;
+    scanner.chooseWizardCamera();
+    assert.equal(selfieInputClicks, 1);
+    assert.equal(getUserMediaCalls, cameraRequestsBeforeSelfie);
+
+    scanner.prepareHiringWizardTest(9, 5);
+    assert.equal(scanner.hiringWizardControlsState().numberHidden, false);
+    assert.equal(
+      scanner.hiringWizardControlsState().numberText,
+      'Nummer eingeben',
+    );
+    scanner.startNumberEntry('social-security-number');
+    assert.deepEqual(scanner.numberEntryStageState(), {
+      headingHidden: true,
+      title: 'Sozialversicherungsnummer',
+      label: '12-stellige Sozialversicherungsnummer',
+      formHidden: false,
+    });
+    scanner.prepareHiringWizardTest(9, 6);
+    assert.equal(scanner.hiringWizardControlsState().numberHidden, false);
+    assert.equal(
+      scanner.hiringWizardControlsState().numberText,
+      'Nummer eingeben',
+    );
+    scanner.startNumberEntry('tax-number');
+    assert.deepEqual(scanner.numberEntryStageState(), {
+      headingHidden: true,
+      title: 'Steuernummer',
+      label: 'Steuernummer laut Schreiben des Finanzamts',
+      formHidden: false,
+    });
+
+    scanner.prepareHiringWizardTest(9, 9);
+    assert.equal(scanner.hiringWizardState().progress, 'Dokument 10 von 10');
+    assert.deepEqual(scanner.hiringWizardControlsState(), {
+      currentDocumentId: 'resume',
+      cameraText: 'Mit Kamera scannen',
+      fileText: 'Datei hochladen',
+      numberHidden: true,
+      numberText: 'Nummer eingeben',
+      instructionHidden: true,
+      instruction: '',
+      alreadyAvailableHidden: false,
+    });
+    assert.doesNotMatch(cameraChooser, /current\.id === 'resume'/);
+    scanner.markResumeAlreadyAvailable();
+    assert.equal(scanner.hiringWizardState().currentDocumentId, null);
+    assert.deepEqual(
+      scanner.confirmableCompletedSlotsState(),
+      [],
+      'Schon vorhanden must not create or confirm a resume upload slot',
+    );
+    assert.equal(scanner.reviewControlsState().reviewHidden, true);
+    scanner.backWizardForTest();
+    assert.deepEqual(scanner.hiringWizardControlsState(), {
+      currentDocumentId: 'resume',
+      cameraText: 'Mit Kamera scannen',
+      fileText: 'Datei hochladen',
+      numberHidden: true,
+      numberText: 'Nummer eingeben',
+      instructionHidden: true,
+      instruction: '',
+      alreadyAvailableHidden: true,
+    });
+    assert.equal(scanner.hiringWizardState().methodsHidden, true);
+    assert.equal(scanner.hiringWizardState().nextText, 'Weiter');
+
+    scanner.prepareHiringWizardTest(9, 4);
+    scanner.advanceAfterFinalizedDocumentSlot(
+      'registration-certificate-000001',
+    );
+    assert.equal(
+      scanner.hiringWizardState().currentDocumentId,
+      'registration-certificate',
+    );
+    assert.equal(scanner.hiringWizardState().nextText, 'Weiter');
+    assert.equal(scanner.hiringWizardControlsState().instruction, '');
+    scanner.advanceWizard();
+    assert.equal(
+      scanner.hiringWizardState().currentDocumentId,
+      'social-security-number',
+    );
+
+    scanner.prepareHiringWizardTest(9, 2, ['health-front']);
+    assert.equal(scanner.hiringWizardState().nextDisabled, false);
+    assert.equal(scanner.hiringWizardState().nextText, 'Später nachreichen');
+    scanner.advanceWizard();
+    assert.equal(scanner.hiringWizardState().currentDocumentId, 'bank-card');
+    assert.deepEqual(scanner.documentLifecycleState().completedSlots, [
+      'health-front',
+    ]);
+    assert.deepEqual(scanner.confirmableCompletedSlotsState(), []);
+    scanner.backWizardForTest();
+    assert.equal(scanner.hiringWizardState().currentDocumentId, 'health-card');
+    scanner.advanceAfterFinalizedDocumentSlot('health-back');
+    assert.equal(scanner.hiringWizardState().currentDocumentId, 'bank-card');
+    assert.deepEqual(scanner.confirmableCompletedSlotsState(), [
+      'health-front',
+      'health-back',
+    ]);
+
+    scanner.prepareHiringWizardTest(8, 0);
+    assert.deepEqual(
+      scanner.hiringWizardState().availableDocumentIds,
+      setEightDocumentIds,
+    );
+
+    scanner.prepareHiringWizardTest(7, 0);
+    assert.deepEqual(
+      scanner.hiringWizardState().availableDocumentIds,
+      setEightDocumentIds.filter(
+        (id) => id !== 'passport-photo' && id !== 'resume',
+      ),
+    );
+
+    // Set 9 keeps the card-only health and bank steps without a choice.
+    scanner.prepareHiringWizardTest(9, 2);
+    assert.equal(scanner.wizardChoiceState().hidden, true);
+    assert.equal(scanner.wizardChoiceState().targetSlot, 'health-front');
+    assert.equal(
+      scanner.claimedSlotsAcceptedForTest(['health-insurance-document']),
+      false,
+    );
+    assert.equal(
+      scanner.claimedSlotsAcceptedForTest(['qualification-certificate-000001']),
+      false,
+    );
+
+    // Set 10 uses the same direct rectangular scanner without asking the
+    // applicant to choose "Karte | Dokument" first.
+    scanner.prepareHiringWizardTest(10, 0);
+    assert.deepEqual(scanner.hiringWizardState().availableDocumentIds, [
+      ...setEightDocumentIds.slice(0, 9),
+      'qualification',
+      'resume',
+    ]);
+    scanner.prepareHiringWizardTest(10, 2);
+    assert.equal(scanner.hiringWizardState().progress, 'Dokument 3 von 11');
+    assert.deepEqual(scanner.wizardChoiceState(), {
+      hidden: true,
+      label: null,
+      primary: null,
+      alternative: null,
+      primaryChecked: null,
+      alternativeChecked: null,
+      instruction: '',
+      targetSlot: 'health-front',
+      targetTitle: 'Vorderseite Krankenkassenkarte',
+      targetAspectRatio: 85.6 / 53.98,
+      targetSourceAspectRange: null,
+      targetWholeCard: false,
+    });
+    scanner.advanceAfterFinalizedDocumentSlot('health-front');
+    assert.deepEqual(scanner.wizardChoiceState(), {
+      hidden: true,
+      label: null,
+      primary: null,
+      alternative: null,
+      primaryChecked: null,
+      alternativeChecked: null,
+      instruction: '',
+      targetSlot: 'health-back',
+      targetTitle: 'Rückseite Krankenkassenkarte',
+      targetAspectRatio: 85.6 / 53.98,
+      targetSourceAspectRange: null,
+      targetWholeCard: false,
+    });
+    assert.match(cameraChooser, /if \(selectionLocked\) openDocument/);
+    scanner.advanceAfterFinalizedDocumentSlot('health-back');
+    assert.equal(scanner.hiringWizardState().currentDocumentId, 'bank-card');
+    // Old sessions that already uploaded the former alternative remain
+    // resumable, although the current page no longer offers that choice.
+    assert.equal(
+      scanner.claimedSlotsAcceptedForTest(['health-insurance-document']),
+      true,
+    );
+
+    // Back to the completed health entry: nothing else is captured for it.
+    scanner.backWizardForTest();
+    assert.equal(scanner.wizardChoiceState().hidden, true);
+    assert.equal(scanner.wizardChoiceState().targetSlot, null);
+
+    scanner.prepareHiringWizardTest(10, 2, ['health-insurance-document']);
+    assert.equal(scanner.wizardChoiceState().targetSlot, null);
+    assert.deepEqual(scanner.confirmableCompletedSlotsState(), [
+      'health-insurance-document',
+    ]);
+
+    // Bankverbindung also opens the scanner directly, without the old
+    // "Bankkarte | Nachweis Online-Banking" buttons.
+    scanner.prepareHiringWizardTest(10, 3);
+    assert.deepEqual(scanner.wizardChoiceState(), {
+      hidden: true,
+      label: null,
+      primary: null,
+      alternative: null,
+      primaryChecked: null,
+      alternativeChecked: null,
+      instruction: '',
+      targetSlot: 'bank-card',
+      targetTitle: 'Bankkarte',
+      targetAspectRatio: 85.6 / 53.98,
+      targetSourceAspectRange: null,
+      targetWholeCard: false,
+    });
+    scanner.advanceAfterFinalizedDocumentSlot('bank-card');
+    assert.equal(
+      scanner.hiringWizardState().currentDocumentId,
+      'registration-certificate',
+    );
+    assert.equal(scanner.documentLifecycleState().finishDisabled, true);
+
+    // Qualifikationsnachweis: repeatable full pages via the document scanner.
+    scanner.prepareHiringWizardTest(10, 9);
+    assert.equal(
+      scanner.hiringWizardState().currentDocumentId,
+      'qualification',
+    );
+    assert.equal(scanner.wizardChoiceState().hidden, true);
+    assert.equal(
+      scanner.wizardChoiceState().targetSlot,
+      'qualification-certificate-000001',
+    );
+    assert.equal(
+      scanner.wizardChoiceState().targetTitle,
+      'Qualifikationsnachweis 1',
+    );
+    assert.equal(scanner.wizardChoiceState().targetAspectRatio, 210 / 297);
+    assert.doesNotMatch(cameraChooser, /qualification/);
+    scanner.advanceAfterFinalizedDocumentSlot(
+      'qualification-certificate-000001',
+    );
+    assert.equal(
+      scanner.hiringWizardState().currentDocumentId,
+      'qualification',
+    );
+    assert.equal(scanner.hiringWizardState().nextText, 'Weiter');
+    assert.equal(scanner.hiringWizardControlsState().instruction, '');
+    assert.equal(
+      scanner.wizardChoiceState().targetSlot,
+      'qualification-certificate-000002',
+    );
+    assert.equal(
+      scanner.claimedSlotsAcceptedForTest([
+        'qualification-certificate-000001',
+        'bank-proof',
+      ]),
+      true,
+    );
+    assert.equal(
+      scanner.claimedSlotsAcceptedForTest(['qualification-certificate-000000']),
+      false,
+    );
+    scanner.advanceWizard();
+    assert.equal(scanner.hiringWizardState().currentDocumentId, 'resume');
+
+    scanner.prepareIdentityOnlyDashboardTest();
+    assert.deepEqual(scanner.identityOnlyDashboardState(), {
+      availableDocumentIds: ['identity-card', 'passport'],
+      currentDocumentId: 'identity-card',
+      backHidden: true,
+      nextHidden: false,
+      nextText: 'Reisepass verwenden',
+      finishHidden: true,
+      finishDisabled: true,
+    });
+    scanner.advanceIdentityOnlyDashboardTest();
+    assert.deepEqual(scanner.identityOnlyDashboardState(), {
+      availableDocumentIds: ['identity-card', 'passport'],
+      currentDocumentId: 'passport',
+      backHidden: false,
+      nextHidden: true,
+      nextText: 'Später nachreichen',
+      finishHidden: true,
+      finishDisabled: true,
+    });
+    scanner.prepareIdentityOnlyDashboardTest(['id-front', 'id-back']);
+    scanner.advanceIdentityOnlyDashboardTest();
+    assert.deepEqual(scanner.identityOnlyDashboardState(), {
+      availableDocumentIds: ['identity-card'],
+      currentDocumentId: null,
+      backHidden: false,
+      nextHidden: true,
+      nextText: 'Weiter',
+      finishHidden: false,
+      finishDisabled: false,
+    });
+    // Next to "Fertig" no "Bestätigen Sie die Übertragung …" hint is shown.
+    assert.equal(scanner.wizardChromeState().instructionHidden, true);
+    assert.equal(scanner.wizardChromeState().instruction, '');
+    scanner.prepareIdentityOnlyDashboardTest(['passport-data']);
+    scanner.advanceIdentityOnlyDashboardTest();
+    assert.deepEqual(scanner.identityOnlyDashboardState(), {
+      availableDocumentIds: ['passport'],
+      currentDocumentId: null,
+      backHidden: false,
+      nextHidden: true,
+      nextText: 'Weiter',
+      finishHidden: false,
+      finishDisabled: false,
     });
 
     scanner.prepareDashboardLifecycleTest();
+    // Hiring wizard: no visible "Dokumente erfassen" title and no
+    // "…: Scannen oder eine Datei …" text while a document is open.
+    assert.deepEqual(scanner.wizardChromeState(), {
+      titleHidden: true,
+      title: 'Dokumente erfassen',
+      instructionHidden: true,
+      instruction: '',
+    });
+    assert.deepEqual(scanner.wizardFileSourceState(), {
+      hidden: true,
+      expanded: 'false',
+    });
+    scanner.chooseWizardFileUpload();
+    assert.deepEqual(scanner.wizardFileSourceState(), {
+      hidden: false,
+      expanded: 'true',
+    });
+    let mediaPickerClicks = 0;
+    element('wizard-media-input').click = () => {
+      mediaPickerClicks += 1;
+    };
+    scanner.chooseWizardMediaFile();
+    assert.equal(mediaPickerClicks, 1);
+    assert.deepEqual(scanner.wizardFileSourceState(), {
+      hidden: true,
+      expanded: 'false',
+    });
+    let documentPickerFallbackClicks = 0;
+    element('wizard-file-input').click = () => {
+      documentPickerFallbackClicks += 1;
+    };
+    scanner.chooseWizardFileUpload();
+    await scanner.chooseWizardDocumentFile();
+    assert.equal(documentPickerFallbackClicks, 1);
+    assert.deepEqual(scanner.wizardFileSourceState(), {
+      hidden: true,
+      expanded: 'false',
+    });
     assert.deepEqual(scanner.documentLifecycleState(), {
       state: 'dashboard',
       sessionClosed: false,
@@ -1608,35 +1875,26 @@ export function torchLifecycleState() {
       completedSlots: [],
       dashboardHidden: false,
       completeHidden: true,
-      finishHidden: false,
+      finishHidden: true,
       finishDisabled: true,
     });
+    const orientationUnlocksBeforeDocumentLifecycle = orientationUnlockCalls;
     scanner.startDocument('identity-card');
     const firstResult = scanner.cameraLifecycleState().cameraPromise;
-    assert.equal(
-      await waitUntil(() => orientationLockModes.length === 1),
-      true,
-    );
-    assert.deepEqual(orientationLockModes, ['landscape']);
+    assert.ok(firstResult);
+    assert.deepEqual(orientationLockModes, []);
     scanner.backToDashboard();
-    assert.equal(
-      orientationUnlockCalls,
-      1,
-      'returning to the overview must release the landscape lock',
+    assert.ok(
+      orientationUnlockCalls >= orientationUnlocksBeforeDocumentLifecycle,
+      'the portrait scanner must leave device orientation unrestricted',
     );
     scanner.startDocument('passport');
+    assert.deepEqual(orientationLockModes, []);
     assert.equal(
-      await waitUntil(
-        () =>
-          orientationLockModes.filter((mode) => mode === 'landscape').length ===
-          2,
+      await waitUntil(() =>
+        Boolean(scanner.cameraLifecycleState().cameraPromise),
       ),
       true,
-    );
-    assert.equal(
-      orientationLockModes.filter((mode) => mode === 'landscape').length,
-      2,
-      'opening another document must lock the scanner to landscape again',
     );
     const secondResult = scanner.cameraLifecycleState().cameraPromise;
     assert.ok(firstResult);
@@ -1646,6 +1904,18 @@ export function torchLifecycleState() {
       2,
       'the new document must start a fresh getUserMedia request immediately',
     );
+    for (const constraints of getUserMediaConstraints) {
+      assert.deepEqual(constraints, {
+        audio: false,
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1_920, max: 1_920 },
+          frameRate: { ideal: 30 },
+          resizeMode: { ideal: 'none' },
+          zoom: { ideal: 1 },
+        },
+      });
+    }
 
     firstCamera.resolve(firstStream);
     assert.equal(await firstResult, false);
@@ -1663,6 +1933,10 @@ export function torchLifecycleState() {
     assert.equal(await secondResult, true);
     assert.equal(await repeatedSecondResult, true);
     assert.equal(secondStream.track.stopCalls, 0);
+    assert.deepEqual(secondStream.track.appliedConstraints, [
+      { advanced: [{ zoom: 1 }] },
+      { advanced: [{ focusMode: 'continuous' }] },
+    ]);
     assert.equal(scanner.cameraLifecycleState().mediaStream, secondStream);
     assert.equal(scanner.cameraLifecycleState().hasCameraRequest, false);
 
@@ -1709,8 +1983,8 @@ export function torchLifecycleState() {
       completedSlots: ['id-front', 'id-back'],
       dashboardHidden: false,
       completeHidden: true,
-      finishHidden: false,
-      finishDisabled: false,
+      finishHidden: true,
+      finishDisabled: true,
     });
 
     scanner.preparePendingConfirmDashboardTest();
@@ -1729,7 +2003,7 @@ export function torchLifecycleState() {
       completedSlots: ['id-front', 'id-back'],
       dashboardHidden: false,
       completeHidden: true,
-      finishHidden: false,
+      finishHidden: true,
       finishDisabled: true,
     });
 
@@ -1773,34 +2047,108 @@ export function torchLifecycleState() {
     scanner.stopCamera();
     assert.equal(resumedStream.track.stopCalls, 1);
 
+    const legacyTouchActivation = deferred();
+    const legacyTouchCalls = [];
+    let legacyTouchActual = false;
+    const legacyTouchTrack = {
+      applyConstraints({ advanced }) {
+        const requested = advanced[0].torch;
+        legacyTouchCalls.push(requested);
+        if (legacyTouchCalls.length === 1) {
+          return legacyTouchActivation.promise.then(() => {
+            legacyTouchActual = requested;
+          });
+        }
+        legacyTouchActual = requested;
+        return Promise.resolve();
+      },
+      getSettings() {
+        return { torch: legacyTouchActual };
+      },
+    };
+    scanner.prepareTorchLifecycleTest(legacyTouchTrack);
+    scanner.handleTorchTouchStart({ touches: [{}] });
+    assert.deepEqual(
+      scanner.torchLifecycleState(),
+      {
+        enabled: false,
+        pending: true,
+        hidden: false,
+        disabled: false,
+        text: 'Licht aus',
+        isOn: true,
+        isPending: true,
+        ariaPressed: 'true',
+        ariaBusy: 'true',
+      },
+      'legacy iOS turns the button yellow synchronously on touchstart',
+    );
+    assert.deepEqual(
+      legacyTouchCalls,
+      [],
+      'the UI changes before the camera driver is entered',
+    );
+    scanner.handleTorchTouchEnd();
+    scanner.handleTorchClick({ detail: 0 });
+    assert.equal(
+      scanner.torchLifecycleState().text,
+      'Licht aus',
+      'even an iOS synthetic detail=0 click cannot toggle the light twice',
+    );
+    await Promise.resolve();
+    assert.deepEqual(legacyTouchCalls, [true]);
+    legacyTouchActivation.resolve();
+    assert.equal(
+      await waitUntil(() => !scanner.torchLifecycleState().pending),
+      true,
+    );
+    scanner.handleTorchClick({ detail: 0 });
+    assert.equal(
+      scanner.torchLifecycleState().text,
+      'Licht an',
+      'keyboard and assistive clicks remain immediate',
+    );
+    assert.equal(
+      await waitUntil(() => !scanner.torchLifecycleState().pending),
+      true,
+    );
+    assert.deepEqual(legacyTouchCalls, [true, false]);
+
     const torchActivation = deferred();
     let torchConstraintCalls = 0;
+    let actualTorch = false;
     const torchTrack = {
-      applyConstraints() {
+      applyConstraints({ advanced }) {
         torchConstraintCalls += 1;
-        return torchActivation.promise;
+        const requested = advanced[0].torch;
+        return torchActivation.promise.then(() => {
+          actualTorch = requested;
+        });
+      },
+      getSettings() {
+        return { torch: actualTorch };
       },
     };
     scanner.prepareTorchLifecycleTest(torchTrack);
     const torchResult = scanner.setTorch(true);
     assert.deepEqual(scanner.torchLifecycleState(), {
-      enabled: true,
+      enabled: false,
       pending: true,
       hidden: false,
-      disabled: true,
+      disabled: false,
       text: 'Licht aus',
       isOn: true,
       isPending: true,
       ariaPressed: 'true',
       ariaBusy: 'true',
     });
-    assert.equal(torchConstraintCalls, 1);
-    assert.equal(await scanner.setTorch(false), false);
     assert.equal(
       torchConstraintCalls,
-      1,
-      'pending torch changes are serialized',
+      0,
+      'the yellow button state is committed before the camera driver runs',
     );
+    await Promise.resolve();
+    assert.equal(torchConstraintCalls, 1);
     torchActivation.resolve();
     assert.equal(await torchResult, true);
     assert.deepEqual(scanner.torchLifecycleState(), {
@@ -1815,15 +2163,70 @@ export function torchLifecycleState() {
       ariaBusy: undefined,
     });
 
+    const queuedActivation = deferred();
+    const queuedTorchCalls = [];
+    let queuedActualTorch = false;
+    const queuedTrack = {
+      applyConstraints({ advanced }) {
+        const requested = advanced[0].torch;
+        queuedTorchCalls.push(requested);
+        if (queuedTorchCalls.length === 1) {
+          return queuedActivation.promise.then(() => {
+            queuedActualTorch = requested;
+          });
+        }
+        queuedActualTorch = requested;
+        return Promise.resolve();
+      },
+      getSettings() {
+        return { torch: queuedActualTorch };
+      },
+    };
+    scanner.prepareTorchLifecycleTest(queuedTrack);
+    const queuedOnResult = scanner.setTorch(true);
+    await Promise.resolve();
+    const queuedOffResult = scanner.setTorch(false);
+    assert.deepEqual(queuedTorchCalls, [true]);
+    assert.deepEqual(scanner.torchLifecycleState(), {
+      enabled: false,
+      pending: true,
+      hidden: false,
+      disabled: false,
+      text: 'Licht an',
+      isOn: false,
+      isPending: true,
+      ariaPressed: 'false',
+      ariaBusy: 'true',
+    });
+    queuedActivation.resolve();
+    assert.equal(await queuedOnResult, false);
+    assert.equal(await queuedOffResult, true);
+    assert.deepEqual(queuedTorchCalls, [true, false]);
+    assert.deepEqual(scanner.torchLifecycleState(), {
+      enabled: false,
+      pending: false,
+      hidden: false,
+      disabled: false,
+      text: 'Licht an',
+      isOn: false,
+      isPending: false,
+      ariaPressed: 'false',
+      ariaBusy: undefined,
+    });
+
     const torchFailure = deferred();
     const failingTrack = {
       applyConstraints() {
         return torchFailure.promise;
       },
+      getSettings() {
+        return { torch: false };
+      },
     };
     scanner.prepareTorchLifecycleTest(failingTrack);
     const failedTorchResult = scanner.setTorch(true);
     assert.equal(scanner.torchLifecycleState().text, 'Licht aus');
+    await Promise.resolve();
     torchFailure.reject(new Error('camera driver rejected torch'));
     assert.equal(await failedTorchResult, false);
     assert.deepEqual(scanner.torchLifecycleState(), {
@@ -1843,20 +2246,24 @@ export function torchLifecycleState() {
       applyConstraints() {
         return torchDeactivation.promise;
       },
+      getSettings() {
+        return { torch: true };
+      },
     };
     scanner.prepareTorchLifecycleTest(deactivationTrack, true);
     const deactivationResult = scanner.setTorch(false);
     assert.deepEqual(scanner.torchLifecycleState(), {
-      enabled: false,
+      enabled: true,
       pending: true,
       hidden: false,
-      disabled: true,
+      disabled: false,
       text: 'Licht an',
       isOn: false,
       isPending: true,
       ariaPressed: 'false',
       ariaBusy: 'true',
     });
+    await Promise.resolve();
     torchDeactivation.reject(new Error('camera driver rejected torch off'));
     assert.equal(await deactivationResult, false);
     assert.deepEqual(scanner.torchLifecycleState(), {
@@ -1883,6 +2290,7 @@ export function torchLifecycleState() {
     };
     scanner.prepareTorchLifecycleTest(staleTrack);
     const staleTorchResult = scanner.setTorch(true);
+    await Promise.resolve();
     scanner.resetTorchState();
     staleTorch.resolve();
     assert.equal(await staleTorchResult, false);
@@ -1900,7 +2308,12 @@ export function torchLifecycleState() {
 
     const capturedStream = createStream();
     scanner.prepareAutomaticCaptureLifecycleTest(capturedStream);
-    const acceptedCapturePromise = scanner.captureAutomatically();
+    const acceptedCapturePromise = scanner.capturePhoto();
+    assert.deepEqual(
+      freezeLiveQualified,
+      [false],
+      'a non-qualified internal capture keeps the full document checks',
+    );
     assert.equal(
       await waitUntil(() => captureProcessingCalls === 1),
       true,
@@ -1910,10 +2323,10 @@ export function torchLifecycleState() {
     assert.equal(captureProcessingCalls, 1);
     assert.deepEqual(vibrations, [[80, 40, 120]]);
     assert.equal(capturedStream.track.stopCalls, 1);
-    assert.equal(
-      orientationLockModes.at(-1),
-      'portrait',
-      'processing must return the phone to its normal upright orientation',
+    assert.deepEqual(
+      orientationLockModes,
+      [],
+      'processing must leave the phone orientation unrestricted',
     );
     assert.deepEqual(scanner.automaticCaptureLifecycleState(), {
       state: 'capturing',
@@ -1924,7 +2337,7 @@ export function torchLifecycleState() {
       reviewHidden: true,
       cameraSource: null,
     });
-    await scanner.captureAutomatically();
+    await scanner.capturePhoto();
     assert.equal(
       frozenFrameCalls,
       1,
@@ -1951,11 +2364,16 @@ export function torchLifecycleState() {
     });
     assert.equal(capturedStream.track.stopCalls, 1);
 
-    const rejectedStream = createStream();
+    const blurryStream = createStream();
     captureProcessor = deferred();
     rejectPortraitLock = true;
-    scanner.prepareAutomaticCaptureLifecycleTest(rejectedStream);
-    const rejectedCapturePromise = scanner.captureAutomatically();
+    scanner.prepareGreenShutterTest(blurryStream);
+    const blurryCapturePromise = scanner.capturePhoto();
+    assert.equal(
+      freezeLiveQualified.at(-1),
+      true,
+      'a stable automatic frame counts as live-qualified',
+    );
     await new Promise((resolve) => setTimeout(resolve, 0));
     captureProcessor.resolve({
       quality: {
@@ -1963,53 +2381,60 @@ export function torchLifecycleState() {
         status: 'blurred',
         message: 'Das Dokument ist unscharf.',
       },
+      blob: new Blob(['blurry-but-reviewable'], { type: 'image/jpeg' }),
+      bytes: new Uint8Array([4, 5, 6]),
+      width: 1_600,
+      height: 1_008,
     });
-    await rejectedCapturePromise;
-    assert.equal(rejectedStream.track.stopCalls, 1);
-    assert.equal(
-      orientationLockModes.at(-1),
-      'portrait',
-      'the rejection view must remain upright',
-    );
+    await blurryCapturePromise;
+    assert.equal(blurryStream.track.stopCalls, 1);
+    assert.deepEqual(orientationLockModes, []);
     assert.equal(
       getUserMediaCalls,
       5,
-      'a rejected scan must wait for an explicit retry',
+      'reviewing a scan must not reopen the camera',
     );
     assert.deepEqual(scanner.automaticCaptureLifecycleState(), {
-      state: 'capture-rejected',
+      state: 'review',
       cameraHidden: true,
-      processingHidden: false,
-      processingRetryHidden: false,
-      processingTitle: 'Scan nicht übernommen',
-      reviewHidden: true,
+      processingHidden: true,
+      processingRetryHidden: true,
+      processingTitle: 'Scan wird geprüft',
+      reviewHidden: false,
       cameraSource: null,
     });
 
-    scanner.retryRejectedCapture();
+    // Even a quality warning reaches the same user-controlled review screen.
+    const incompleteStream = createStream();
+    captureProcessor = deferred();
+    scanner.prepareGreenShutterTest(incompleteStream);
+    const incompleteCapturePromise = scanner.capturePhoto();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    captureProcessor.resolve({
+      quality: {
+        accepted: false,
+        status: 'card-incomplete',
+        message:
+          'Die Karte ist nicht vollständig zu sehen. Bitte die ganze Karte mit allen vier Ecken und etwas Abstand zum Rand in den Rahmen bringen – am besten flach auf einem ruhigen, kontrastreichen Untergrund.',
+      },
+      blob: new Blob(['incomplete-but-reviewable'], { type: 'image/jpeg' }),
+      bytes: new Uint8Array([7, 8, 9]),
+      width: 1_600,
+      height: 1_008,
+    });
+    await incompleteCapturePromise;
+    assert.equal(incompleteStream.track.stopCalls, 1);
+    assert.equal(getUserMediaCalls, 5);
+    assert.deepEqual(scanner.automaticCaptureLifecycleState(), {
+      state: 'review',
+      cameraHidden: true,
+      processingHidden: true,
+      processingRetryHidden: true,
+      processingTitle: 'Scan wird geprüft',
+      reviewHidden: false,
+      cameraSource: null,
+    });
     rejectPortraitLock = false;
-    assert.equal(
-      await waitUntil(() => orientationLockModes.at(-1) === 'landscape'),
-      true,
-    );
-    assert.equal(
-      orientationLockModes.at(-1),
-      'landscape',
-      'an explicit retry must restore the landscape camera presentation',
-    );
-    assert.equal(getUserMediaCalls, 6);
-    const retryResult = scanner.cameraLifecycleState().cameraPromise;
-    const retryStream = createStream();
-    retryCamera.resolve(retryStream);
-    assert.equal(await retryResult, true);
-    assert.equal(scanner.automaticCaptureLifecycleState().state, 'scanning');
-    assert.equal(scanner.automaticCaptureLifecycleState().cameraHidden, false);
-    assert.equal(
-      scanner.automaticCaptureLifecycleState().processingHidden,
-      true,
-    );
-    scanner.stopCamera();
-    assert.equal(retryStream.track.stopCalls, 1);
 
     const cachedStream = createStream();
     scanner.prepareAutomaticCaptureLifecycleTest(cachedStream);
@@ -2024,7 +2449,7 @@ export function torchLifecycleState() {
       'BFCache suspension must stop the camera without destroying the live session',
     );
     scanner.handlePageShow({ persisted: true });
-    assert.equal(getUserMediaCalls, 7);
+    assert.equal(getUserMediaCalls, 6);
     const cachedResumeResult = scanner.cameraLifecycleState().cameraPromise;
     const cachedResumeStream = createStream();
     bfcacheCamera.resolve(cachedResumeStream);
@@ -2039,71 +2464,709 @@ export function torchLifecycleState() {
 
     await scanner.waitForPresentationQueue();
     scanner.preparePresentationRaceTest();
-    const landscapeGate = deferred();
-    nextOrientationLockGate = landscapeGate;
-    const landscapeStart = orientationLockModes.length;
-    const pendingLandscape = scanner.requestLandscapeCameraPresentation();
-    assert.equal(
-      await waitUntil(() => orientationLockModes.length === landscapeStart + 1),
-      true,
-    );
-    assert.equal(orientationLockModes.at(-1), 'landscape');
-    const queuedPortrait = scanner.requestPortraitPostCapturePresentation();
-    assert.equal(
-      orientationLockModes.length,
-      landscapeStart + 1,
-      'portrait must wait behind the pending landscape request',
-    );
-    landscapeGate.resolve();
-    await Promise.all([pendingLandscape, queuedPortrait]);
-    assert.equal(
-      orientationLockModes.at(-1),
-      'portrait',
-      'a stale landscape promise must not undo the newer portrait request',
-    );
-
-    const portraitGate = deferred();
-    nextOrientationLockGate = portraitGate;
-    const portraitStart = orientationLockModes.length;
-    const pendingPortrait = scanner.requestPortraitPostCapturePresentation();
-    assert.equal(
-      await waitUntil(() => orientationLockModes.length === portraitStart + 1),
-      true,
-    );
-    assert.equal(orientationLockModes.at(-1), 'portrait');
-    const queuedLandscape = scanner.requestLandscapeCameraPresentation();
-    assert.equal(
-      orientationLockModes.length,
-      portraitStart + 1,
-      'landscape must wait behind the pending portrait request',
-    );
-    portraitGate.resolve();
-    await Promise.all([pendingPortrait, queuedLandscape]);
-    assert.equal(
-      orientationLockModes.at(-1),
-      'landscape',
-      'an old portrait promise must not rotate a reopened camera upright',
-    );
-
-    rejectPortraitLock = true;
-    mockDocument.fullscreenElement = {};
-    const exitsBeforeFallback = exitFullscreenCalls;
-    assert.equal(await scanner.requestPortraitPostCapturePresentation(), false);
-    assert.equal(exitFullscreenCalls, exitsBeforeFallback + 1);
-    assert.deepEqual(scanner.presentationLifecycleState(), {
-      requested: 'portrait',
-      needsPortrait: true,
-    });
-    rejectPortraitLock = false;
-    await scanner.requestNaturalPresentation();
+    await Promise.all([
+      scanner.requestPortraitPostCapturePresentation(),
+      scanner.requestNaturalPresentation(),
+    ]);
+    assert.deepEqual(orientationLockModes, []);
     assert.deepEqual(scanner.presentationLifecycleState(), {
       requested: 'natural',
       needsPortrait: false,
     });
+    scanner.prepareFinalConfirmationRetryTest();
+    assert.equal(
+      scanner.documentLifecycleState().finishDisabled,
+      false,
+      'an uncertain confirmation must allow retry at the final step',
+    );
+    let confirmations = 0;
+    defineGlobal('fetch', async (_url, options) => {
+      const request = JSON.parse(options.body);
+      assert.equal(request.action, 'confirm');
+      confirmations += 1;
+      return Response.json({
+        schemaVersion: 1,
+        action: 'confirm',
+        status: 'ready',
+      });
+    });
+    await scanner.finishDocumentSession();
+    assert.equal(confirmations, 1);
+    assert.equal(scanner.documentLifecycleState().state, 'complete');
   } finally {
     for (const [name, descriptor] of originalGlobals) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
       else delete globalThis[name];
     }
+  }
+});
+
+test('simplified identity capture shows front and back, then uploads only on "Abschließen"', async () => {
+  const version = '20261130-scan-app-v36';
+  const source = await readFile(new URL('scanner.js', directory), 'utf8');
+  const stub = (code) =>
+    `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
+  const fileCaptureStubUrl = stub(`
+export function validatePhoneFile() {}
+export async function pickPhoneFiles() { return null; }
+export async function preloadPhoneFileRenderer() {}
+export async function renderPhoneFile(file, options) {
+  globalThis.__identityRenderCalls.push({ name: file.name, ...options });
+  const bytes = new Uint8Array([255, 216, 1, 2, 3, 255, 217]);
+  return {
+    blob: new Blob([bytes], { type: 'image/jpeg' }),
+    bytes,
+    pdfBytes: null,
+    width: options.outputWidth,
+    height: Math.round(options.outputWidth / options.aspectRatio),
+    pageCount: file.pageCount ?? 1,
+  };
+}
+`);
+  const recognizerStubUrl = stub(`
+export function recognizeDocumentCanvas() { return Promise.resolve({ accepted: false }); }
+export function cancelDocumentRecognition() { return Promise.resolve(); }
+export function disposeDocumentRecognizer() { return Promise.resolve(); }
+`);
+  const instrumentedSource = source
+    .replace(
+      `from './scanner-core.js?v=${version}';`,
+      `from ${JSON.stringify(new URL('scanner-core.js', directory).href)};`,
+    )
+    .replace(
+      `from './document-recognizer.js?v=${version}';`,
+      `from ${JSON.stringify(recognizerStubUrl)};`,
+    )
+    .replace(
+      `from './relay-client.js?v=${version}';`,
+      `from ${JSON.stringify(new URL('relay-client.js', directory).href)};`,
+    )
+    .replace(
+      `from './file-capture.js?v=${version}';`,
+      `from ${JSON.stringify(fileCaptureStubUrl)};`,
+    )
+    .replace(
+      `from './document-detector.js?v=${version}';`,
+      `from ${JSON.stringify(new URL('document-detector.js', directory).href)};`,
+    )
+    .replace(
+      `from './document-scanner-controller.js?v=${version}';`,
+      `from ${JSON.stringify(new URL('document-scanner-controller.js', directory).href)};`,
+    )
+    .replace(
+      /\nvoid start\(\);\s*$/,
+      `
+export {
+  completeIdentityCapture,
+  restartIdentityCapture,
+  addIdentityFiles,
+  useIdentityWithoutBack,
+};
+export function prepareIdentityTest(key) {
+  protocolVersion = '2';
+  captureMode = 'documents-v2';
+  documentSetVersion = 5;
+  sessionClaimed = true;
+  sessionClosed = false;
+  busy = false;
+  pendingConfirm = false;
+  completedSlots.clear();
+  deferredDocumentIds.clear();
+  clearIdentityCapture();
+  sessionId = '11111111-1111-4111-8111-111111111111';
+  phoneSession = 'phone-session-proof';
+  endpoint = 'https://script.google.com/macros/s/test/exec';
+  encryptionKey = key;
+  payloadTransport = 'plain-v1';
+  showIdentity();
+}
+export function seedFinalizedIdentitySlotsForTest(slots) {
+  completedSlots.clear();
+  deferredDocumentIds.clear();
+  for (const slot of slots) completedSlots.add(slot);
+  renderIdentity();
+}
+export function identityTestState() {
+  return {
+    state,
+    sessionClosed,
+    title: elements.identityTitle.textContent,
+    identityHidden: elements.identity.hidden,
+    completeHidden: elements.complete.hidden,
+    fatalHidden: elements.fatal.hidden,
+    previewsHidden: elements.identityPreviews.hidden,
+    frontImageHidden: elements.identityFrontZoom.hidden,
+    frontCaption: elements.identityFrontCaption.textContent,
+    backFigureHidden: elements.identityBackFigure.hidden,
+    backImageHidden: elements.identityBackZoom.hidden,
+    zoomHintHidden: elements.identityZoomHint.hidden,
+    methodsHidden: elements.identityMethods.hidden,
+    noBackHidden: elements.identityNoBack.hidden,
+    finishHidden: elements.identityFinish.hidden,
+    restartHidden: elements.identityRestart.hidden,
+    completeText: elements.identityComplete.textContent,
+    status: elements.identityStatus.textContent,
+  };
+}
+`,
+    );
+  assert.doesNotMatch(instrumentedSource, /\nvoid start\(\);\s*$/);
+  assert.match(instrumentedSource, /data:text\/javascript;base64/);
+
+  const names = [
+    'cancelAnimationFrame',
+    'document',
+    'fetch',
+    'HTMLButtonElement',
+    'requestAnimationFrame',
+    'screen',
+    'window',
+    '__identityRenderCalls',
+  ];
+  const originals = names.map((name) => [
+    name,
+    Object.getOwnPropertyDescriptor(globalThis, name),
+  ]);
+  const defineGlobal = (name, value) =>
+    Object.defineProperty(globalThis, name, {
+      configurable: true,
+      writable: true,
+      value,
+    });
+  const elements = new Map();
+  const element = (id) => {
+    if (!elements.has(id)) {
+      const names = new Set();
+      elements.set(id, {
+        attributes: new Map(),
+        classList: {
+          add: (...items) => items.forEach((item) => names.add(item)),
+          remove: (...items) => items.forEach((item) => names.delete(item)),
+          toggle: (name, force) => {
+            const on = force === undefined ? !names.has(name) : Boolean(force);
+            if (on) names.add(name);
+            else names.delete(name);
+            return on;
+          },
+          contains: (name) => names.has(name),
+        },
+        disabled: false,
+        files: [],
+        firstElementChild: { style: {} },
+        focus() {},
+        hidden: false,
+        pause() {},
+        srcObject: null,
+        style: {
+          setProperty(name, value) {
+            this[name] = String(value);
+          },
+          removeProperty(name) {
+            delete this[name];
+          },
+        },
+        textContent: '',
+        value: '',
+        addEventListener() {},
+        removeEventListener() {},
+        removeAttribute(name) {
+          this.attributes.delete(name);
+          if (name === 'src') this.src = '';
+        },
+        setAttribute(name, value) {
+          this.attributes.set(name, String(value));
+        },
+      });
+    }
+    return elements.get(id);
+  };
+
+  const relayCalls = [];
+  let finalizeMissingFor = null;
+  const respond = (action, payload) => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({ schemaVersion: 1, action, ...payload }),
+  });
+  try {
+    defineGlobal('__identityRenderCalls', []);
+    defineGlobal('HTMLButtonElement', class {});
+    defineGlobal('requestAnimationFrame', () => 1);
+    defineGlobal('cancelAnimationFrame', () => {});
+    defineGlobal('screen', { orientation: { unlock() {} } });
+    defineGlobal('window', {
+      addEventListener() {},
+      clearTimeout,
+      setTimeout,
+    });
+    defineGlobal('document', {
+      addEventListener() {},
+      getElementById: element,
+      createElement: () => ({ getContext: () => ({}) }),
+      visibilityState: 'visible',
+    });
+    defineGlobal('fetch', async (_endpoint, init) => {
+      const { action, request } = JSON.parse(init.body);
+      relayCalls.push({ action, request });
+      if (action === 'upload') return respond(action, { status: 'stored' });
+      if (action === 'finalize') {
+        if (finalizeMissingFor === request.side) {
+          return respond(action, { status: 'missing', missingIndices: [0] });
+        }
+        return respond(action, { status: 'finalized' });
+      }
+      if (action === 'confirm') return respond(action, { status: 'ready' });
+      throw new Error(`unexpected relay action ${action}`);
+    });
+
+    const scanner = await import(stub(instrumentedSource));
+    const key = await globalThis.crypto.subtle.generateKey(
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt'],
+    );
+    const picked = (...files) => ({ files, value: 'C:\\fakepath\\x' });
+    const photo = (name) => ({ name, type: 'image/jpeg', size: 4_000_000 });
+    const slotsOf = (action) =>
+      relayCalls
+        .filter((call) => call.action === action)
+        .map((call) => call.request.side ?? call.request.slots);
+
+    // 1) Front by camera, back by a second photo.
+    scanner.prepareIdentityTest(key);
+    let view = scanner.identityTestState();
+    assert.equal(view.state, 'identity');
+    assert.equal(view.title, 'Ausweis erfassen');
+    assert.equal(view.methodsHidden, false);
+    assert.equal(view.finishHidden, true);
+    assert.equal(view.previewsHidden, true);
+    assert.equal(view.restartHidden, true, 'nothing to retake yet');
+    assert.equal(view.zoomHintHidden, true);
+
+    await scanner.addIdentityFiles(picked(photo('vorderseite.jpg')));
+    view = scanner.identityTestState();
+    assert.equal(view.title, 'Jetzt die Rückseite');
+    assert.equal(view.previewsHidden, false);
+    assert.equal(view.frontImageHidden, false);
+    assert.equal(view.backImageHidden, true);
+    assert.equal(view.noBackHidden, false);
+    assert.equal(view.finishHidden, true);
+    assert.equal(view.zoomHintHidden, false);
+    assert.equal(
+      view.restartHidden,
+      false,
+      'a blurry front can be retaken before the back is captured',
+    );
+    assert.equal(
+      relayCalls.length,
+      0,
+      'nothing is uploaded before Abschließen',
+    );
+
+    // Retaking at the back step clears the front instead of filling the back.
+    scanner.restartIdentityCapture();
+    view = scanner.identityTestState();
+    assert.equal(view.title, 'Ausweis erfassen');
+    assert.equal(view.previewsHidden, true);
+    await scanner.addIdentityFiles(picked(photo('vorderseite-neu.jpg')));
+    view = scanner.identityTestState();
+    assert.equal(view.title, 'Jetzt die Rückseite');
+
+    await scanner.addIdentityFiles(picked(photo('rueckseite.jpg')));
+    view = scanner.identityTestState();
+    assert.equal(view.title, 'Bitte prüfen');
+    assert.equal(view.methodsHidden, true);
+    assert.equal(view.finishHidden, false);
+    assert.equal(view.backImageHidden, false);
+    assert.equal(view.completeText, 'Abschließen');
+    assert.equal(relayCalls.length, 0);
+    for (const call of globalThis.__identityRenderCalls) {
+      assert.equal(call.outputWidth, 1_800);
+      assert.equal(call.maxFileBytes, 30 * 1024 * 1024);
+      assert.equal(call.aspectRatio, 85.6 / 53.98);
+      assert.equal(call.maxImagePixels, 64_000_000);
+      assert.equal(call.background, '#dcdfe2');
+      assert.equal(call.trimWhiteMargins, true);
+    }
+    // The second file filled the back: a PDF would be read from page 2.
+    assert.deepEqual(
+      globalThis.__identityRenderCalls.map((call) => call.pageNumber),
+      [1, 1, 2],
+    );
+
+    await scanner.completeIdentityCapture();
+    view = scanner.identityTestState();
+    assert.equal(view.completeHidden, false);
+    assert.equal(view.identityHidden, true);
+    assert.equal(view.fatalHidden, true);
+    assert.deepEqual(slotsOf('finalize'), ['id-front', 'id-back']);
+    assert.deepEqual(slotsOf('confirm'), [['id-back', 'id-front']]);
+
+    // 2) One two-page PDF fills both sides at once.
+    relayCalls.length = 0;
+    globalThis.__identityRenderCalls.length = 0;
+    scanner.prepareIdentityTest(key);
+    await scanner.addIdentityFiles(
+      picked({
+        name: 'ausweis.pdf',
+        type: 'application/pdf',
+        size: 900_000,
+        pageCount: 2,
+      }),
+    );
+    view = scanner.identityTestState();
+    assert.equal(view.finishHidden, false);
+    assert.deepEqual(
+      globalThis.__identityRenderCalls.map((call) => call.pageNumber),
+      [1, 2],
+    );
+    // A multi-page passport PDF can still be declared single-sided.
+    assert.equal(view.noBackHidden, false);
+    await scanner.useIdentityWithoutBack();
+    view = scanner.identityTestState();
+    assert.equal(view.backFigureHidden, true);
+    assert.equal(view.frontCaption, 'Datenseite');
+    assert.equal(view.noBackHidden, true);
+    assert.equal(view.finishHidden, false);
+
+    // 3) A document without a back side uses the single passport slot.
+    relayCalls.length = 0;
+    globalThis.__identityRenderCalls.length = 0;
+    scanner.prepareIdentityTest(key);
+    await scanner.addIdentityFiles(picked(photo('reisepass.jpg')));
+    await scanner.useIdentityWithoutBack();
+    view = scanner.identityTestState();
+    assert.equal(view.backFigureHidden, true);
+    assert.equal(view.finishHidden, false);
+    assert.equal(globalThis.__identityRenderCalls.at(-1).aspectRatio, 125 / 88);
+    await scanner.completeIdentityCapture();
+    assert.deepEqual(slotsOf('finalize'), ['passport-data']);
+    assert.deepEqual(slotsOf('confirm'), [['passport-data']]);
+
+    // 3b) A multi-page PDF plus a photo picked together: the photo is the
+    //     back side, the PDF only provides the front.
+    relayCalls.length = 0;
+    globalThis.__identityRenderCalls.length = 0;
+    scanner.prepareIdentityTest(key);
+    await scanner.addIdentityFiles(
+      picked(
+        {
+          name: 'vorne.pdf',
+          type: 'application/pdf',
+          size: 500_000,
+          pageCount: 2,
+        },
+        photo('hinten.jpg'),
+      ),
+    );
+    assert.deepEqual(
+      globalThis.__identityRenderCalls.map((call) => [
+        call.name,
+        call.pageNumber,
+      ]),
+      [
+        ['vorne.pdf', 1],
+        ['hinten.jpg', 2],
+      ],
+    );
+    assert.equal(scanner.identityTestState().finishHidden, false);
+
+    // 3c) After a reload the relay already holds the front; a blurry new
+    //     back can still be retaken, the finalized front is kept.
+    relayCalls.length = 0;
+    scanner.prepareIdentityTest(key);
+    scanner.seedFinalizedIdentitySlotsForTest(['id-front']);
+    view = scanner.identityTestState();
+    assert.equal(view.title, 'Jetzt die Rückseite');
+    await scanner.addIdentityFiles(picked(photo('rueckseite-unscharf.jpg')));
+    view = scanner.identityTestState();
+    assert.equal(view.title, 'Bitte prüfen');
+    assert.equal(view.restartHidden, false);
+    scanner.restartIdentityCapture();
+    view = scanner.identityTestState();
+    assert.equal(view.title, 'Jetzt die Rückseite');
+    await scanner.addIdentityFiles(picked(photo('rueckseite-scharf.jpg')));
+    await scanner.completeIdentityCapture();
+    assert.deepEqual(slotsOf('finalize'), ['id-back']);
+    assert.deepEqual(slotsOf('confirm'), [['id-back', 'id-front']]);
+
+    // 4) An interrupted transfer is retried without re-uploading a finalized
+    //    side and with the identical prepared payload for the missing side.
+    relayCalls.length = 0;
+    scanner.prepareIdentityTest(key);
+    await scanner.addIdentityFiles(
+      picked(photo('vorderseite.jpg'), photo('rueckseite.jpg')),
+    );
+    finalizeMissingFor = 'id-back';
+    await scanner.completeIdentityCapture();
+    view = scanner.identityTestState();
+    assert.equal(view.identityHidden, false);
+    assert.equal(view.completeHidden, true);
+    assert.equal(view.completeText, 'Erneut versuchen');
+    assert.equal(
+      view.restartHidden,
+      true,
+      'no new capture once uploading began',
+    );
+    assert.match(view.status, /noch nicht vollständig/);
+    const firstBackManifest = relayCalls.find(
+      (call) => call.action === 'finalize' && call.request.side === 'id-back',
+    ).request;
+
+    finalizeMissingFor = null;
+    await scanner.completeIdentityCapture();
+    view = scanner.identityTestState();
+    assert.equal(view.completeHidden, false);
+    const finalized = relayCalls.filter((call) => call.action === 'finalize');
+    assert.equal(
+      finalized.filter((call) => call.request.side === 'id-front').length,
+      1,
+      'the finalized front side is not sent again',
+    );
+    assert.equal(
+      finalized.at(-1).request.ivBase64url,
+      firstBackManifest.ivBase64url,
+      'the retry reuses the already encrypted back side',
+    );
+    assert.deepEqual(slotsOf('confirm'), [['id-back', 'id-front']]);
+  } finally {
+    for (const [name, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  }
+});
+
+test('an outdated cached page reloads once under a fresh URL and keeps the QR fragment', async () => {
+  const version = '20261130-scan-app-v36';
+  const source = await readFile(new URL('scanner.js', directory), 'utf8');
+  const stub = (code) =>
+    `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
+  const emptyModule = stub(
+    'export const IDENTITY_ONLY_DOCUMENT_SET_VERSION = 5; export function renderPhoneFile() {} export function pickPhoneFiles() {} export function preloadPhoneFileRenderer() {}',
+  );
+  const instrumented = source
+    .replace(
+      `from './scanner-core.js?v=${version}';`,
+      `from ${JSON.stringify(new URL('scanner-core.js', directory).href)};`,
+    )
+    .replace(
+      `from './document-recognizer.js?v=${version}';`,
+      `from ${JSON.stringify(stub('export function recognizeDocumentCanvas() {} export function cancelDocumentRecognition() {} export function disposeDocumentRecognizer() {}'))};`,
+    )
+    .replace(
+      `from './relay-client.js?v=${version}';`,
+      `from ${JSON.stringify(new URL('relay-client.js', directory).href)};`,
+    )
+    .replace(
+      `from './file-capture.js?v=${version}';`,
+      `from ${JSON.stringify(emptyModule)};`,
+    )
+    .replace(
+      `from './document-detector.js?v=${version}';`,
+      `from ${JSON.stringify(new URL('document-detector.js', directory).href)};`,
+    )
+    .replace(
+      `from './document-scanner-controller.js?v=${version}';`,
+      `from ${JSON.stringify(new URL('document-scanner-controller.js', directory).href)};`,
+    );
+  assert.match(instrumented, /const PAGE_VERSION = '20261130-scan-app-v36';/);
+
+  const originals = ['document', 'window'].map((name) => [
+    name,
+    Object.getOwnPropertyDescriptor(globalThis, name),
+  ]);
+  const run = async (search) => {
+    const replaced = [];
+    const loadingText = {
+      textContent: 'Verbindung wird hergestellt …',
+    };
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: {
+        // The old HTML has none of the new identity elements.
+        getElementById: () => null,
+        querySelector: (selector) =>
+          selector === '#loading p' ? loadingText : null,
+      },
+    });
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      writable: true,
+      value: {
+        __SN_SCANNER_BOOTSTRAP_HASH__: '#vG0123456789ABCDEFGHIJ',
+        location: {
+          pathname: '/',
+          search,
+          hash: '',
+          replace: (url) => replaced.push(url),
+        },
+      },
+    });
+    // A unique query keeps each run a separate module instance.
+    await assert.rejects(
+      () => import(`${stub(instrumented)}#${search || 'plain'}`),
+      /Veraltete Seitenversion/,
+    );
+    return { replaced, loadingText: loadingText.textContent };
+  };
+  try {
+    const first = await run('');
+    assert.deepEqual(first.replaced, [
+      '/?seite=20261130-scan-app-v36#vG0123456789ABCDEFGHIJ',
+    ]);
+    // Already reloaded once: no loop, a clear message instead.
+    const second = await run('?seite=20261130-scan-app-v36');
+    assert.deepEqual(second.replaced, []);
+    assert.match(second.loadingText, /veraltet/);
+  } finally {
+    for (const [name, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  }
+});
+
+test('index.html and scanner.js carry the same page version for the stale-cache guard', async () => {
+  const [html, script] = await Promise.all([
+    readFile(new URL('index.html', directory), 'utf8'),
+    readFile(new URL('scanner.js', directory), 'utf8'),
+  ]);
+  const version = script.match(/const PAGE_VERSION = '([^']+)';/)?.[1];
+  assert.ok(version);
+  assert.match(html, new RegExp(`id="page-version-${version}"`));
+  for (const asset of ['bootstrap-hash.js', 'styles.css', 'scanner.js']) {
+    assert.match(
+      html,
+      new RegExp(`${asset.replace('.', '\\.')}\\?v=${version}"`),
+    );
+  }
+  for (const module of [
+    'scanner-core.js',
+    'document-recognizer.js',
+    'relay-client.js',
+    'file-capture.js',
+    'document-detector.js',
+    'document-scanner-controller.js',
+  ]) {
+    assert.match(
+      script,
+      new RegExp(`from '\\./${module.replace('.', '\\.')}\\?v=${version}';`),
+    );
+  }
+});
+
+// The release and PR runners check the sources out on Windows with CRLF
+// line endings (`* text=auto`, core.autocrlf), so source matches must not
+// assume LF.
+function withWindowsLineEndings(text) {
+  return text.replace(/\r?\n/g, '\r\n');
+}
+
+// Text of a top-level function from its signature to its closing brace.
+function topLevelFunction(source, signature) {
+  const start = source.indexOf(signature);
+  if (start < 0) return undefined;
+  return source.slice(start).match(/^[\s\S]*?\r?\n}\r?\n/)?.[0];
+}
+
+test('camera scans use detected corners, perspective correction and automatic capture', async () => {
+  const original = await readFile(new URL('scanner.js', directory), 'utf8');
+  for (const script of [original, withWindowsLineEndings(original)]) {
+    const freeze = topLevelFunction(script, 'function freezeGuidedVideoFrame(');
+    assert.ok(freeze);
+    assert.match(freeze, /latestDocumentDetection/);
+    assert.match(freeze, /scaleDocumentQuad\(/);
+    assert.match(freeze, /documentScan:/);
+    assert.match(freeze, /cornerOffsets:/);
+    const produce = topLevelFunction(script, 'async function produceCapture(');
+    assert.ok(produce);
+    assert.match(produce, /await detectDocumentInStill\(\s*still,/);
+    // Cards keep the former area floors, paper may be small.
+    assert.match(
+      produce,
+      /documentMinAreaShare\(capturedSlot, \{ final: true \}\)/,
+    );
+    assert.match(produce, /documentOutputSize\(/);
+    assert.match(produce, /drawPerspectiveQuadAsRectangle\(/);
+    assert.doesNotMatch(produce, /analyzeCardCompletenessInSource\(/);
+    const live = topLevelFunction(script, 'function beginAnalysis(');
+    assert.ok(live);
+    assert.match(live, /detectDocumentPixels\(/);
+    assert.match(live, /updateDocumentAutoCaptureState\(/);
+    assert.match(live, /applyDocumentCornerOffsets\(/);
+    assert.match(live, /capturePhoto\(\{ automatic: true \}\)/);
+    const finalScan = topLevelFunction(script, 'function finalDocumentScan(');
+    assert.ok(finalScan);
+    assert.match(finalScan, /applyDocumentCornerOffsets\(/);
+    assert.match(finalScan, /live\.manuallyAdjusted === true/);
+    assert.match(finalScan, /documentQuadArea\(detected\.corners\)/);
+    assert.match(finalScan, /documentQuadArea\(live\.corners\)/);
+  }
+});
+
+test('camera scans of any shape reach the laptop on the slot page', async () => {
+  const original = await readFile(new URL('scanner.js', directory), 'utf8');
+  for (const script of [original, withWindowsLineEndings(original)]) {
+    const produce = topLevelFunction(script, 'async function produceCapture(');
+    assert.ok(produce);
+    // Narrow receipts are not rejected as "zu klein" (live and strict check).
+    assert.equal(
+      produce.match(/documentScanEdgeMinimums\(nativeWidth, nativeHeight/g)
+        ?.length,
+      2,
+    );
+    // Card or paper decides the slot before the page is built for it.
+    const decide = produce.indexOf('automaticCaptureSlot(');
+    const layout = produce.indexOf(
+      'relayPageLayout(outputSlot, nativeWidth, nativeHeight)',
+    );
+    const encode = produce.indexOf('await canvasToJpeg(pageCanvas)');
+    assert.ok(decide > 0 && layout > decide && encode > layout);
+    assert.match(produce, /currentWizardDocument\(\),\s+completedSlots,/);
+    assert.match(produce, /relayPageBackground\(outputSlot\)/);
+    // The header carries the page size the laptop checks against the JPEG.
+    assert.match(
+      produce,
+      /slot: outputSlot,[\s\S]*?width: page\.width,\s+height: page\.height,/,
+    );
+    assert.doesNotMatch(produce, /canvasToJpeg\(canvas\)/);
+    const capture = topLevelFunction(script, 'async function capturePhoto(');
+    assert.ok(capture);
+    const adopt = capture.indexOf('side = result.slot;');
+    assert.ok(adopt > 0 && adopt < capture.indexOf('showCaptureReview('));
+    const file = topLevelFunction(script, 'async function applyWizardFile(');
+    assert.ok(file);
+    assert.match(file, /const targetSlot = fileUploadSlot\(/);
+    const retake = topLevelFunction(script, 'function repeatCapture(');
+    assert.ok(retake);
+    assert.match(retake, /side = cameraSlot;/);
+  }
+});
+
+test('source checks in this suite also hold for a CRLF checkout', async () => {
+  const original = await readFile(new URL('scanner.js', directory), 'utf8');
+  const windows = withWindowsLineEndings(original);
+  assert.ok(windows.includes('\r\n'));
+  assert.ok(!/[^\r]\n/.test(windows));
+  for (const signature of [
+    'function frozenCaptureCrop(',
+    'async function produceCapture(',
+    'function beginAnalysis(',
+  ]) {
+    const lf = topLevelFunction(original, signature);
+    const crlf = topLevelFunction(windows, signature);
+    assert.ok(lf && crlf, signature);
+    assert.equal(crlf, withWindowsLineEndings(lf), signature);
+  }
+  // The instrumented page swaps produceCapture and start() by pattern; both
+  // patterns must find their target with either line ending.
+  for (const source of [original, windows]) {
+    assert.match(
+      source,
+      /    const result = await produceCapture\(\r?\n      frozenCapture,\r?\n      capturedCameraGeneration,\r?\n    \);/,
+    );
+    assert.match(source, /\nvoid start\(\);\s*$/);
   }
 });

@@ -1,6 +1,8 @@
 const CHUNK_CHARACTERS = 64 * 1024;
-const MAX_CIPHERTEXT_BYTES = 8 * 1024 * 1024;
+const MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
 const CONSENT_VERSION = 'id-copy-consent-de-v1';
+export const PLAIN_CAPTURE_TRANSPORT = 'plain-v1';
+export const PLAIN_CAPTURE_IV_BASE64URL = 'U04tUExBSU4tVjEh';
 const COMPACT_STATION_DOMAIN = 'SN-ID-COMPACT-STATION/v1|';
 const COMPACT_PAIRING_DOMAIN = 'SN-ID-COMPACT-PAIRING/v1|';
 const STATIC_BOOTSTRAP_AAD_DOMAIN = 'SN-ID-STATIC-BOOTSTRAP/v1|';
@@ -171,8 +173,8 @@ export async function callRelay(
     } catch (error) {
       throw new RelayError(
         error?.name === 'AbortError'
-          ? 'Der sichere Dienst antwortet nicht. Bitte erneut versuchen.'
-          : 'Der sichere Dienst ist vorübergehend nicht erreichbar.',
+          ? 'Der Dienst antwortet nicht. Bitte erneut versuchen.'
+          : 'Der Dienst ist vorübergehend nicht erreichbar.',
         true,
         error?.name === 'AbortError' ? 'timeout' : 'network',
       );
@@ -183,14 +185,14 @@ export async function callRelay(
       payload = JSON.parse(text);
     } catch {
       throw new RelayError(
-        'Der sichere Dienst hat keine gültige Antwort geliefert.',
+        'Der Dienst hat keine gültige Antwort geliefert.',
         true,
         'invalid-response',
       );
     }
     if (!response.ok) {
       throw new RelayError(
-        payload?.message || 'Der sichere Dienst ist nicht erreichbar.',
+        payload?.message || 'Der Dienst ist nicht erreichbar.',
         response.status >= 500,
         payload?.code || `http-${response.status}`,
       );
@@ -201,7 +203,7 @@ export async function callRelay(
       typeof payload?.status !== 'string'
     ) {
       throw new RelayError(
-        'Der sichere Dienst hat einen unerwarteten Status geliefert.',
+        'Der Dienst hat einen unerwarteten Status geliefert.',
         false,
         'invalid-response',
       );
@@ -210,7 +212,7 @@ export async function callRelay(
       throw new RelayError(
         payload.message ||
           (payload.retryable
-            ? 'Die sichere Übertragung wurde unterbrochen. Bitte erneut versuchen.'
+            ? 'Die Übertragung wurde unterbrochen. Bitte erneut versuchen.'
             : 'Die Scan-Verbindung ist nicht mehr gültig. Bitte scannen Sie den QR-Code am Laptop erneut.'),
         payload.retryable,
         payload.code,
@@ -242,7 +244,7 @@ export async function uploadChunksConcurrently(
   { maxConcurrency = 4, onProgress = () => {} } = {},
 ) {
   if (!Array.isArray(chunks) || chunks.length < 1) {
-    throw new TypeError('Die verschlüsselte Aufnahme ist unvollständig.');
+    throw new TypeError('Die Aufnahme ist unvollständig.');
   }
   if (typeof uploadChunk !== 'function') {
     throw new TypeError('Die Upload-Funktion ist ungültig.');
@@ -308,11 +310,7 @@ export async function callRelayWithRecovery(
       await waitImpl(retryDelayMs);
     }
   }
-  throw new RelayError(
-    'Die sichere Verbindung wurde beendet.',
-    false,
-    'cancelled',
-  );
+  throw new RelayError('Die Verbindung wurde beendet.', false, 'cancelled');
 }
 
 export async function waitForStaticSession(
@@ -370,18 +368,14 @@ export async function waitForStaticSession(
       typeof response.bootstrapCiphertextBase64url !== 'string'
     ) {
       throw new RelayError(
-        'Der sichere Dienst hat einen unerwarteten Status geliefert.',
+        'Der Dienst hat einen unerwarteten Status geliefert.',
         false,
         'invalid-response',
       );
     }
     return response;
   }
-  throw new RelayError(
-    'Die sichere Verbindung wurde beendet.',
-    false,
-    'cancelled',
-  );
+  throw new RelayError('Die Verbindung wurde beendet.', false, 'cancelled');
 }
 
 export async function decryptStaticBootstrap({
@@ -449,6 +443,152 @@ export async function decryptStaticBootstrap({
   }
 }
 
+const PDF_CAPABLE_REPEATABLE_SLOT_PATTERN =
+  /^(?:identity-document|registration-certificate|qualification-certificate)-(?!000000)[0-9]{6}$/u;
+const PDF_CAPABLE_SLOTS = new Set([
+  'resume',
+  'police-certificate',
+  'registration-certificate',
+  'social-security-number',
+  'tax-number',
+  'health-insurance-document',
+  'bank-proof',
+]);
+
+/**
+ * Slots whose complete PDF may travel next to the JPEG preview in a schema-3
+ * container. Mirrors file-capture.js transfersCompletePdf; the desktop accepts
+ * PDFs for exactly these slots in every set that offers them. Card slots
+ * (health, bank card, driving licence) stay image-only.
+ */
+export function isPdfCapableCaptureSlot(side) {
+  return (
+    typeof side === 'string' &&
+    (PDF_CAPABLE_SLOTS.has(side) ||
+      PDF_CAPABLE_REPEATABLE_SLOT_PATTERN.test(side))
+  );
+}
+
+function createCaptureContainer({
+  sessionId,
+  side,
+  protocolVersion,
+  jpegBytes,
+  pdfBytes,
+  width,
+  height,
+  capturedAt,
+}) {
+  if (protocolVersion !== '1' && protocolVersion !== '2') {
+    pdfBytes?.fill(0);
+    jpegBytes.fill(0);
+    throw new TypeError('Die Scan-Protokollversion ist ungültig.');
+  }
+  if (pdfBytes && (!isPdfCapableCaptureSlot(side) || protocolVersion !== '2')) {
+    pdfBytes.fill(0);
+    jpegBytes.fill(0);
+    throw new TypeError('PDF ist für dieses Dokument nicht erlaubt.');
+  }
+  const schemaVersion = pdfBytes ? 3 : Number(protocolVersion);
+  const header = new TextEncoder().encode(
+    JSON.stringify({
+      schemaVersion,
+      sessionId,
+      side,
+      mime: pdfBytes ? 'application/pdf' : 'image/jpeg',
+      ...(pdfBytes ? { previewBytes: jpegBytes.length } : {}),
+      width,
+      height,
+      capturedAt,
+      consent: { accepted: true, textVersion: CONSENT_VERSION },
+    }),
+  );
+  const container = new Uint8Array(
+    4 + header.length + jpegBytes.length + (pdfBytes?.length || 0),
+  );
+  new DataView(container.buffer).setUint32(0, header.length, false);
+  container.set(header, 4);
+  container.set(jpegBytes, 4 + header.length);
+  if (pdfBytes) {
+    container.set(pdfBytes, 4 + header.length + jpegBytes.length);
+  }
+  return { container, header };
+}
+
+function chunkCapturePayload(payload) {
+  const base64 = bytesToBase64(payload);
+  const chunks = [];
+  for (let offset = 0; offset < base64.length; offset += CHUNK_CHARACTERS) {
+    chunks.push(base64.slice(offset, offset + CHUNK_CHARACTERS));
+  }
+  return chunks;
+}
+
+/**
+ * Prepares the current clear-text relay format. The historical manifest field
+ * names and the 12-byte marker are retained so this remains compatible with
+ * already deployed schema-6 relay servers.
+ */
+export async function preparePlainCapture({
+  sessionId,
+  phoneSession,
+  side,
+  protocolVersion = '1',
+  jpegBytes,
+  pdfBytes = null,
+  width,
+  height,
+  capturedAt = new Date().toISOString(),
+  cryptoApi = globalThis.crypto,
+}) {
+  const { container, header } = createCaptureContainer({
+    sessionId,
+    side,
+    protocolVersion,
+    jpegBytes,
+    pdfBytes,
+    width,
+    height,
+    capturedAt,
+  });
+  let digest;
+  try {
+    if (container.length > MAX_CAPTURE_BYTES) {
+      throw new Error(
+        'Die Aufnahme ist zu groß. Bitte das Dokument etwas näher aufnehmen.',
+      );
+    }
+    digest = new Uint8Array(
+      await cryptoApi.subtle.digest('SHA-256', container),
+    );
+    const chunks = chunkCapturePayload(container);
+    return {
+      side,
+      payload: container,
+      chunks,
+      manifest: {
+        sessionId,
+        phoneSession,
+        side,
+        totalChunks: chunks.length,
+        sizeBytes: container.length,
+        // Kept for compatibility with the deployed relay contract. This is a
+        // hash of the clear-text container, not encrypted bytes.
+        ciphertextSha256: hex(digest),
+        ivBase64url: PLAIN_CAPTURE_IV_BASE64URL,
+      },
+    };
+  } catch (error) {
+    container.fill(0);
+    throw error;
+  } finally {
+    header.fill(0);
+    jpegBytes.fill(0);
+    pdfBytes?.fill(0);
+    digest?.fill(0);
+  }
+}
+
 export async function prepareEncryptedCapture({
   key,
   sessionId,
@@ -456,33 +596,23 @@ export async function prepareEncryptedCapture({
   side,
   protocolVersion = '1',
   jpegBytes,
+  pdfBytes = null,
   width,
   height,
   capturedAt = new Date().toISOString(),
   cryptoApi = globalThis.crypto,
   fixedIv,
 }) {
-  if (protocolVersion !== '1' && protocolVersion !== '2') {
-    jpegBytes.fill(0);
-    throw new TypeError('Die Scan-Protokollversion ist ungültig.');
-  }
-  const schemaVersion = Number(protocolVersion);
-  const header = new TextEncoder().encode(
-    JSON.stringify({
-      schemaVersion,
-      sessionId,
-      side,
-      mime: 'image/jpeg',
-      width,
-      height,
-      capturedAt,
-      consent: { accepted: true, textVersion: CONSENT_VERSION },
-    }),
-  );
-  const plain = new Uint8Array(4 + header.length + jpegBytes.length);
-  new DataView(plain.buffer).setUint32(0, header.length, false);
-  plain.set(header, 4);
-  plain.set(jpegBytes, 4 + header.length);
+  const { container: plain, header } = createCaptureContainer({
+    sessionId,
+    side,
+    protocolVersion,
+    jpegBytes,
+    pdfBytes,
+    width,
+    height,
+    capturedAt,
+  });
   const iv = fixedIv
     ? Uint8Array.from(fixedIv)
     : cryptoApi.getRandomValues(new Uint8Array(12));
@@ -490,6 +620,7 @@ export async function prepareEncryptedCapture({
     plain.fill(0);
     header.fill(0);
     jpegBytes.fill(0);
+    pdfBytes?.fill(0);
     iv.fill(0);
     throw new TypeError('Der AES-GCM-Initialisierungsvektor ist ungültig.');
   }
@@ -506,7 +637,7 @@ export async function prepareEncryptedCapture({
         plain,
       ),
     );
-    if (ciphertext.length > MAX_CIPHERTEXT_BYTES) {
+    if (ciphertext.length > MAX_CAPTURE_BYTES) {
       ciphertext.fill(0);
       throw new Error(
         'Die Aufnahme ist zu groß. Bitte den Ausweis etwas näher aufnehmen.',
@@ -515,11 +646,7 @@ export async function prepareEncryptedCapture({
     digest = new Uint8Array(
       await cryptoApi.subtle.digest('SHA-256', ciphertext),
     );
-    const base64 = bytesToBase64(ciphertext);
-    const chunks = [];
-    for (let offset = 0; offset < base64.length; offset += CHUNK_CHARACTERS) {
-      chunks.push(base64.slice(offset, offset + CHUNK_CHARACTERS));
-    }
+    const chunks = chunkCapturePayload(ciphertext);
     return {
       side,
       ciphertext,
@@ -538,6 +665,7 @@ export async function prepareEncryptedCapture({
     plain.fill(0);
     header.fill(0);
     jpegBytes.fill(0);
+    pdfBytes?.fill(0);
     aad.fill(0);
     iv.fill(0);
     if (digest) digest.fill(0);
@@ -546,6 +674,7 @@ export async function prepareEncryptedCapture({
 
 export function disposePreparedCapture(prepared) {
   if (!prepared) return;
+  prepared.payload?.fill(0);
   prepared.ciphertext?.fill(0);
   prepared.chunks?.fill('');
   if (prepared.manifest) {

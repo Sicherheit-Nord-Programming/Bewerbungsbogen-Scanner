@@ -3,12 +3,13 @@
   <head>
     <meta charset="utf-8" />
     <meta
+      id="viewport-meta"
       name="viewport"
-      content="width=device-width, initial-scale=1, viewport-fit=cover"
+      content="width=device-width, initial-scale=1, shrink-to-fit=no, viewport-fit=cover"
     />
     <meta name="color-scheme" content="dark" />
     <meta name="application-name" content="Sicherheit Nord" />
-    <meta name="theme-color" content="#07545a" />
+    <meta name="theme-color" content="#045f63" />
     <meta name="referrer" content="no-referrer" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Sicherheit Nord" />
@@ -24,13 +25,16 @@
       content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src blob:; connect-src 'self' https://script.google.com https://*.googleusercontent.com; base-uri 'none'; form-action 'none'; object-src 'none'"
     />
     <title>Sicherheit Nord</title>
+    <!-- scanner.js compares this with its own version (stale-cache guard). -->
+    <meta
+      id="page-version-20261130-scan-app-v36"
+      name="sn-scanner-version"
+      content="20261130-scan-app-v36"
+    />
     <script src="./legacy-redirect.js?v=20261010-tax-id-start-v16"></script>
-    <script src="./bootstrap-hash.js?v=20261016-resume-v35"></script>
-    <link rel="stylesheet" href="./styles.css?v=20261016-review-spacing-v36" />
-    <script
-      type="module"
-      src="./scanner.js?v=20261018-readable-glare-v39"
-    ></script>
+    <script src="./bootstrap-hash.js?v=20261130-scan-app-v36"></script>
+    <link rel="stylesheet" href="./styles.css?v=20261130-scan-app-v36" />
+    <script type="module" src="./scanner.js?v=20261130-scan-app-v36"></script>
   </head>
   <body>
     <main id="app" class="app" aria-busy="true">
@@ -40,7 +44,11 @@
           src="./sicherheit-nord-logo.png"
           alt="Sicherheit Nord"
         />
-        <p>Sichere Verbindung wird hergestellt …</p>
+        <p>Verbindung wird hergestellt …</p>
+        <p id="loading-hint" class="loading-hint" hidden>
+          Warten auf den Laptop … Bitte lassen Sie den QR-Code am Laptop
+          geöffnet.
+        </p>
       </section>
 
       <section
@@ -56,33 +64,58 @@
             alt="Sicherheit Nord"
           />
           <div class="dashboard-heading">
-            <h1 id="dashboard-title" tabindex="-1">Dokumentauswahl</h1>
+            <h1 id="dashboard-title" tabindex="-1">Dokumente erfassen</h1>
           </div>
 
+          <p id="wizard-progress" class="wizard-progress" aria-live="polite">
+            Dokument 1
+          </p>
+          <progress
+            id="wizard-meter"
+            class="wizard-meter"
+            value="0"
+            max="5"
+            aria-label="Dokumentenfortschritt"
+          ></progress>
+          <p id="wizard-instruction" class="wizard-instruction">
+            Scannen Sie das Dokument oder wählen Sie eine Datei auf Ihrem Handy.
+          </p>
           <div id="document-list" class="document-list">
             <button
               class="document-card"
               type="button"
               data-document="identity-card"
+              hidden
             >
               <span class="document-copy">
                 <strong>Personalausweis</strong>
               </span>
-              <span class="document-status is-open" data-status
-                >Auswählbar</span
-              >
             </button>
             <button
               class="document-card"
               type="button"
               data-document="passport"
+              hidden
             >
               <span class="document-copy">
                 <strong>Reisepass</strong>
               </span>
-              <span class="document-status is-open" data-status
-                >Auswählbar</span
-              >
+            </button>
+            <button
+              class="document-card"
+              type="button"
+              data-document="identity-document"
+              hidden
+            >
+              <span class="document-copy"><strong>Ausweis</strong></span>
+            </button>
+            <button
+              class="document-card"
+              type="button"
+              data-document="passport-photo"
+              hidden
+            >
+              <span class="document-copy"><strong>Passbild</strong></span>
             </button>
             <button
               class="document-card"
@@ -92,9 +125,50 @@
               <span class="document-copy">
                 <strong>Krankenkassenkarte</strong>
               </span>
-              <span class="document-status is-open" data-status
-                >Auswählbar</span
+            </button>
+            <button
+              class="document-card"
+              type="button"
+              data-document="bank-card"
+              hidden
+            >
+              <span class="document-copy"><strong>Bankkarte</strong></span>
+            </button>
+            <button
+              class="document-card"
+              type="button"
+              data-document="registration-certificate"
+              hidden
+            >
+              <span class="document-copy"
+                ><strong>Meldebescheinigung</strong></span
               >
+            </button>
+            <button
+              class="document-card"
+              type="button"
+              data-document="social-security-number"
+              hidden
+            >
+              <span class="document-copy"
+                ><strong>Sozialversicherungsnummer</strong></span
+              >
+            </button>
+            <button
+              class="document-card"
+              type="button"
+              data-document="tax-number"
+              hidden
+            >
+              <span class="document-copy"><strong>Steuernummer</strong></span>
+            </button>
+            <button
+              class="document-card"
+              type="button"
+              data-document="driving-license"
+              hidden
+            >
+              <span class="document-copy"><strong>Führerschein</strong></span>
             </button>
             <button
               id="tax-id-card"
@@ -106,22 +180,255 @@
               <span class="document-copy">
                 <strong>Steueridentifikationsnummer</strong>
               </span>
-              <span class="document-status is-open" data-status
-                >Auswählbar</span
+            </button>
+            <button
+              class="document-card"
+              type="button"
+              data-document="police-certificate"
+              hidden
+            >
+              <span class="document-copy">
+                <strong>Führungszeugnis</strong>
+              </span>
+            </button>
+            <button
+              class="document-card"
+              type="button"
+              data-document="qualification"
+              hidden
+            >
+              <span class="document-copy"
+                ><strong>Qualifikationsnachweis</strong></span
               >
+            </button>
+            <button
+              class="document-card"
+              type="button"
+              data-document="resume"
+              hidden
+            >
+              <span class="document-copy"><strong>Lebenslauf</strong></span>
             </button>
           </div>
 
+          <div class="wizard-methods" id="wizard-methods">
+            <button id="wizard-camera" class="primary" type="button">
+              Mit Kamera scannen
+            </button>
+            <button
+              id="wizard-file"
+              class="secondary"
+              type="button"
+              aria-expanded="false"
+              aria-controls="wizard-file-sources"
+            >
+              Datei hochladen
+            </button>
+            <div
+              id="wizard-file-sources"
+              class="wizard-file-sources"
+              role="group"
+              aria-label="Quelle auswählen"
+              hidden
+            >
+              <button
+                id="wizard-file-documents"
+                class="secondary"
+                type="button"
+              >
+                Dateien
+              </button>
+              <button id="wizard-file-media" class="secondary" type="button">
+                Fotos und Videos
+              </button>
+            </div>
+            <button id="wizard-tax-type" class="secondary" type="button" hidden>
+              Nummer eingeben
+            </button>
+          </div>
+          <!-- "Dateien" uses the system document picker where supported. -->
+          <input
+            id="wizard-file-input"
+            class="visually-hidden"
+            type="file"
+            accept="application/pdf,image/*,.pdf"
+            tabindex="-1"
+            aria-hidden="true"
+          />
+          <!-- Opens the phone's media library. Despite the system label
+               "Fotos und Videos", only supported photos can be selected. -->
+          <input
+            id="wizard-media-input"
+            class="visually-hidden"
+            type="file"
+            accept="image/*"
+            tabindex="-1"
+            aria-hidden="true"
+          />
+          <input
+            id="wizard-camera-input"
+            class="visually-hidden"
+            type="file"
+            accept="image/*"
+            capture="environment"
+            tabindex="-1"
+            aria-hidden="true"
+          />
+          <input
+            id="wizard-selfie-input"
+            class="visually-hidden"
+            type="file"
+            accept="image/*"
+            capture="user"
+            tabindex="-1"
+            aria-hidden="true"
+          />
+          <nav class="wizard-navigation" aria-label="Dokumentschritte">
+            <div class="wizard-next-actions">
+              <button
+                id="wizard-already-available"
+                class="secondary"
+                type="button"
+                hidden
+              >
+                Schon vorhanden
+              </button>
+              <button id="wizard-next" class="secondary" type="button">
+                Später nachreichen
+              </button>
+            </div>
+            <button id="wizard-back" class="secondary" type="button">
+              Zurück
+            </button>
+          </nav>
           <div id="document-finish" class="document-finish">
             <button id="finish-session" class="primary" type="button" disabled>
               Fertig
             </button>
+          </div>
+          <p
+            id="dashboard-status"
+            class="dashboard-status"
+            aria-live="polite"
+          ></p>
+        </div>
+      </section>
+
+      <section
+        id="identity"
+        class="dashboard identity"
+        hidden
+        aria-labelledby="identity-title"
+      >
+        <div class="dashboard-card identity-card">
+          <img
+            class="brand-logo"
+            src="./sicherheit-nord-logo.png"
+            alt="Sicherheit Nord"
+          />
+          <div class="dashboard-heading">
+            <h1 id="identity-title" tabindex="-1">Ausweis erfassen</h1>
+            <p id="identity-instruction">
+              Personalausweis: Vorderseite. Reisepass: Seite mit Foto. Bitte
+              scannen oder hochladen.
+            </p>
+          </div>
+
+          <p id="identity-zoom-hint" class="identity-zoom-hint" hidden>
+            Zum Vergrößern auf ein Bild tippen.
+          </p>
+          <div id="identity-previews" class="identity-previews" hidden>
+            <figure class="identity-preview">
+              <button
+                id="identity-front-zoom"
+                class="identity-preview-zoom"
+                type="button"
+                aria-label="Vorderseite groß ansehen"
+                hidden
+              >
+                <img id="identity-front-image" alt="" />
+              </button>
+              <span id="identity-front-placeholder" class="identity-placeholder"
+                >Vorderseite fehlt noch</span
+              >
+              <figcaption id="identity-front-caption">Vorderseite</figcaption>
+            </figure>
+            <figure id="identity-back-figure" class="identity-preview">
+              <button
+                id="identity-back-zoom"
+                class="identity-preview-zoom"
+                type="button"
+                aria-label="Rückseite groß ansehen"
+                hidden
+              >
+                <img id="identity-back-image" alt="" />
+              </button>
+              <span id="identity-back-placeholder" class="identity-placeholder"
+                >Rückseite fehlt noch</span
+              >
+              <figcaption>Rückseite</figcaption>
+            </figure>
+          </div>
+
+          <div class="identity-actions">
+            <div id="identity-methods" class="identity-methods">
+              <button id="identity-scan" class="primary" type="button">
+                Jetzt scannen
+              </button>
+              <button id="identity-upload" class="secondary" type="button">
+                Hochladen
+              </button>
+            </div>
+
+            <div id="identity-finish" class="identity-finish" hidden>
+              <button id="identity-complete" class="primary" type="button">
+                Abschließen
+              </button>
+            </div>
+            <button
+              id="identity-no-back"
+              class="identity-link"
+              type="button"
+              hidden
+            >
+              Dokument hat keine Rückseite
+            </button>
+            <button
+              id="identity-restart"
+              class="identity-link"
+              type="button"
+              hidden
+            >
+              Neu aufnehmen
+            </button>
+
+            <div id="identity-progress" class="progress" hidden>
+              <span></span>
+            </div>
             <p
-              id="dashboard-status"
+              id="identity-status"
               class="dashboard-status"
               aria-live="polite"
             ></p>
           </div>
+          <input
+            id="identity-camera-input"
+            class="visually-hidden"
+            type="file"
+            accept="image/*"
+            capture="environment"
+            tabindex="-1"
+            aria-hidden="true"
+          />
+          <input
+            id="identity-file-input"
+            class="visually-hidden"
+            type="file"
+            accept="image/*,application/pdf,.pdf"
+            multiple
+            tabindex="-1"
+            aria-hidden="true"
+          />
         </div>
       </section>
 
@@ -192,7 +499,7 @@
           </div>
 
           <form id="tax-id-form" class="tax-id-form" hidden novalidate>
-            <label for="tax-id-input"
+            <label id="tax-id-input-label" for="tax-id-input"
               >11-stellige Steueridentifikationsnummer</label
             >
             <input
@@ -236,12 +543,9 @@
         <div
           id="rotate-phone"
           class="rotate-phone"
-          role="status"
-          aria-live="polite"
           hidden
-        >
-          Handy waagerecht drehen
-        </div>
+          aria-hidden="true"
+        ></div>
         <button
           id="back-to-dashboard"
           class="camera-action back-to-dashboard"
@@ -259,15 +563,87 @@
         >
           Licht an
         </button>
-        <div id="id-guide" class="id-guide is-red" aria-hidden="true">
-          <span class="guide-orientation">OBERKANTE</span>
-          <span class="corner top-left"></span>
-          <span class="corner top-right"></span>
-          <span class="corner bottom-left"></span>
-          <span class="corner bottom-right"></span>
-        </div>
-        <div id="countdown" class="countdown" aria-live="assertive"></div>
-        <div class="camera-copy">
+        <button
+          id="capture-document"
+          class="document-shutter"
+          type="button"
+          aria-label="Dokument aufnehmen"
+          hidden
+        >
+          <span aria-hidden="true"></span>
+        </button>
+        <svg
+          id="id-guide"
+          class="document-outline"
+          aria-hidden="true"
+          preserveAspectRatio="none"
+          hidden
+        >
+          <path
+            id="document-outline-shade"
+            class="document-outline-shade"
+            fill-rule="evenodd"
+          ></path>
+          <polygon id="document-outline-polygon"></polygon>
+          <path
+            id="document-corner-bracket-0"
+            class="document-corner-bracket"
+          ></path>
+          <path
+            id="document-corner-bracket-1"
+            class="document-corner-bracket"
+          ></path>
+          <path
+            id="document-corner-bracket-2"
+            class="document-corner-bracket"
+          ></path>
+          <path
+            id="document-corner-bracket-3"
+            class="document-corner-bracket"
+          ></path>
+          <g
+            id="document-corner-0"
+            class="document-corner"
+            data-document-corner="0"
+          >
+            <circle class="document-corner-hit" r="32"></circle>
+            <circle class="document-corner-dot" r="10"></circle>
+          </g>
+          <g
+            id="document-corner-1"
+            class="document-corner"
+            data-document-corner="1"
+          >
+            <circle class="document-corner-hit" r="32"></circle>
+            <circle class="document-corner-dot" r="10"></circle>
+          </g>
+          <g
+            id="document-corner-2"
+            class="document-corner"
+            data-document-corner="2"
+          >
+            <circle class="document-corner-hit" r="32"></circle>
+            <circle class="document-corner-dot" r="10"></circle>
+          </g>
+          <g
+            id="document-corner-3"
+            class="document-corner"
+            data-document-corner="3"
+          >
+            <circle class="document-corner-hit" r="32"></circle>
+            <circle class="document-corner-dot" r="10"></circle>
+          </g>
+        </svg>
+        <canvas
+          id="document-corner-loupe"
+          class="document-corner-loupe"
+          width="144"
+          height="144"
+          aria-hidden="true"
+          hidden
+        ></canvas>
+        <div id="countdown" class="countdown" hidden></div>
+        <div class="camera-copy visually-hidden">
           <p id="side-label" class="side-label">Vorderseite Personalausweis</p>
           <p id="camera-status" class="camera-status" aria-live="polite"></p>
         </div>
@@ -321,9 +697,14 @@
       <section id="review" class="review" hidden aria-labelledby="review-title">
         <div class="review-card">
           <h1 id="review-title" tabindex="-1">Vorderseite Personalausweis</h1>
-          <div class="preview-frame">
+          <button
+            id="review-preview-open"
+            class="preview-frame"
+            type="button"
+            aria-label="Aufnahme groß anzeigen"
+          >
             <img id="preview" alt="Vorschau der erfassten Dokumentenseite" />
-          </div>
+          </button>
           <label class="consent">
             <input id="consent" type="checkbox" />
             <span id="consent-label"
@@ -336,7 +717,7 @@
           <button id="repeat-capture" class="secondary" type="button">
             Neu aufnehmen
           </button>
-          <div id="upload-progress" class="progress" hidden>
+          <div id="upload-progress" class="progress" aria-hidden="true" hidden>
             <span></span>
           </div>
           <p id="review-status" class="review-status" aria-live="polite"></p>
@@ -354,7 +735,6 @@
         <div class="complete-card">
           <div class="done-mark">✓</div>
           <h1>Fertig</h1>
-          <p>Übertragung abgeschlossen.</p>
         </div>
       </section>
 

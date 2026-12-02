@@ -12,7 +12,10 @@ import {
   disposePreparedCapture,
   importCaptureKey,
   importStaticPairingKey,
+  isPdfCapableCaptureSlot,
+  PLAIN_CAPTURE_IV_BASE64URL,
   prepareEncryptedCapture,
+  preparePlainCapture,
   uploadChunksConcurrently,
   waitForStaticSession,
 } from './relay-client.js';
@@ -426,6 +429,47 @@ test('AES-GCM payload decrypts to the versioned header and exact JPEG bytes', as
   assert.ok(prepared.chunks.every((chunk) => chunk === ''));
 });
 
+test('current captures send the versioned container without AES encryption', async () => {
+  const jpegBytes = Uint8Array.from([0xff, 0xd8, 1, 2, 3, 0xff, 0xd9]);
+  const expectedJpeg = Uint8Array.from(jpegBytes);
+  const prepared = await preparePlainCapture({
+    sessionId: SESSION_ID,
+    phoneSession: 'P'.repeat(43),
+    side: 'front',
+    jpegBytes,
+    width: 1_600,
+    height: 1_009,
+    capturedAt: '2026-11-26T10:00:00.000Z',
+  });
+
+  assert.ok(jpegBytes.every((byte) => byte === 0));
+  assert.equal(prepared.manifest.ivBase64url, PLAIN_CAPTURE_IV_BASE64URL);
+  assert.equal(
+    prepared.manifest.ciphertextSha256,
+    createHash('sha256').update(prepared.payload).digest('hex'),
+  );
+  assert.deepEqual(
+    Buffer.from(prepared.chunks.join(''), 'base64'),
+    Buffer.from(prepared.payload),
+  );
+  const headerLength = new DataView(
+    prepared.payload.buffer,
+    prepared.payload.byteOffset,
+    prepared.payload.byteLength,
+  ).getUint32(0, false);
+  const header = JSON.parse(
+    new TextDecoder().decode(prepared.payload.subarray(4, 4 + headerLength)),
+  );
+  assert.equal(header.schemaVersion, 1);
+  assert.equal(header.sessionId, SESSION_ID);
+  assert.equal(header.side, 'front');
+  assert.deepEqual(prepared.payload.subarray(4 + headerLength), expectedJpeg);
+
+  disposePreparedCapture(prepared);
+  assert.ok(prepared.payload.every((byte) => byte === 0));
+  assert.ok(prepared.chunks.every((chunk) => chunk === ''));
+});
+
 test('version-2 capture binds the document slot into the v2 header and AAD', async () => {
   const keyBytes = Uint8Array.from(
     { length: 32 },
@@ -597,4 +641,233 @@ test('chunk upload stops scheduling after a failure and waits for its running si
   assert.equal(await observed, expectedError);
   assert.equal(settled, true);
   assert.deepEqual(started, [0, 1]);
+});
+
+test('CV PDF and JPEG preview share one authenticated container and input bytes are erased', async () => {
+  const rawKey = new Uint8Array(32).fill(17);
+  const decryptKey = await crypto.subtle.importKey(
+    'raw',
+    rawKey,
+    'AES-GCM',
+    false,
+    ['decrypt'],
+  );
+  const key = await importCaptureKey(rawKey);
+  const jpeg = new Uint8Array([255, 216, 10, 255, 217]);
+  const pdf = new TextEncoder().encode('%PDF-1.7\npage one\npage two\n%%EOF');
+  const expected = pdf.slice();
+  const prepared = await prepareEncryptedCapture({
+    key,
+    sessionId: SESSION_ID,
+    phoneSession: 'phone',
+    side: 'resume',
+    protocolVersion: '2',
+    jpegBytes: jpeg,
+    pdfBytes: pdf,
+    width: 1400,
+    height: 1980,
+    fixedIv: new Uint8Array(12).fill(9),
+  });
+  assert.ok(pdf.every((byte) => byte === 0));
+  assert.ok(jpeg.every((byte) => byte === 0));
+  const plain = new Uint8Array(
+    await crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv: new Uint8Array(12).fill(9),
+        additionalData: new TextEncoder().encode(
+          `SN-ID-CAPTURE/v2|${SESSION_ID}|resume`,
+        ),
+        tagLength: 128,
+      },
+      decryptKey,
+      prepared.ciphertext,
+    ),
+  );
+  const length = new DataView(plain.buffer).getUint32(0, false);
+  const header = JSON.parse(
+    new TextDecoder().decode(plain.subarray(4, 4 + length)),
+  );
+  assert.equal(header.schemaVersion, 3);
+  assert.equal(header.mime, 'application/pdf');
+  assert.equal(header.previewBytes, 5);
+  assert.deepEqual(plain.subarray(4 + length + header.previewBytes), expected);
+  plain.fill(0);
+  disposePreparedCapture(prepared);
+});
+
+test('Führungszeugnis PDF uses the CV container bound to its own slot and erases the inputs', async () => {
+  const rawKey = new Uint8Array(32).fill(23);
+  const decryptKey = await crypto.subtle.importKey(
+    'raw',
+    rawKey,
+    'AES-GCM',
+    false,
+    ['decrypt'],
+  );
+  const key = await importCaptureKey(rawKey);
+  const jpeg = new Uint8Array([255, 216, 11, 12, 255, 217]);
+  const pdf = new TextEncoder().encode(
+    '%PDF-1.7\nzeugnis seite eins\nzeugnis seite zwei\n%%EOF',
+  );
+  const expected = pdf.slice();
+  const iv = new Uint8Array(12).fill(5);
+  const prepared = await prepareEncryptedCapture({
+    key,
+    sessionId: SESSION_ID,
+    phoneSession: 'phone',
+    side: 'police-certificate',
+    protocolVersion: '2',
+    jpegBytes: jpeg,
+    pdfBytes: pdf,
+    width: 1400,
+    height: 1980,
+    fixedIv: iv,
+  });
+  assert.equal(prepared.side, 'police-certificate');
+  assert.ok(pdf.every((byte) => byte === 0));
+  assert.ok(jpeg.every((byte) => byte === 0));
+  // The AAD binds the ciphertext to the slot: a CV slot cannot open it.
+  await assert.rejects(() =>
+    crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv,
+        additionalData: new TextEncoder().encode(
+          `SN-ID-CAPTURE/v2|${SESSION_ID}|resume`,
+        ),
+        tagLength: 128,
+      },
+      decryptKey,
+      prepared.ciphertext,
+    ),
+  );
+  const plain = new Uint8Array(
+    await crypto.subtle.decrypt(
+      {
+        name: 'AES-GCM',
+        iv,
+        additionalData: new TextEncoder().encode(
+          `SN-ID-CAPTURE/v2|${SESSION_ID}|police-certificate`,
+        ),
+        tagLength: 128,
+      },
+      decryptKey,
+      prepared.ciphertext,
+    ),
+  );
+  const length = new DataView(plain.buffer).getUint32(0, false);
+  const header = JSON.parse(
+    new TextDecoder().decode(plain.subarray(4, 4 + length)),
+  );
+  assert.equal(header.schemaVersion, 3);
+  assert.equal(header.side, 'police-certificate');
+  assert.equal(header.mime, 'application/pdf');
+  assert.equal(header.previewBytes, 6);
+  assert.equal(header.width, 1400);
+  assert.equal(header.height, 1980);
+  assert.deepEqual(
+    plain.subarray(4 + length, 4 + length + header.previewBytes),
+    new Uint8Array([255, 216, 11, 12, 255, 217]),
+  );
+  assert.deepEqual(plain.subarray(4 + length + header.previewBytes), expected);
+  plain.fill(0);
+  disposePreparedCapture(prepared);
+});
+
+test('a PDF stays refused for every other slot and outside protocol v2', async () => {
+  const key = await importCaptureKey(new Uint8Array(32).fill(29));
+  for (const [side, protocolVersion] of [
+    ['tax-id', '2'],
+    ['id-front', '2'],
+    ['passport-data', '2'],
+    ['passport-photo', '2'],
+    ['health-front', '2'],
+    ['health-back', '2'],
+    ['bank-card', '2'],
+    ['driving-license-front', '2'],
+    ['qualification-certificate-000000', '2'],
+    ['police-certificate', '1'],
+    ['resume', '1'],
+    ['health-insurance-document', '1'],
+  ]) {
+    const jpeg = new Uint8Array([255, 216, 255, 217]);
+    const pdf = new TextEncoder().encode('%PDF-1.7\n%%EOF');
+    await assert.rejects(
+      () =>
+        prepareEncryptedCapture({
+          key,
+          sessionId: SESSION_ID,
+          phoneSession: 'phone',
+          side,
+          protocolVersion,
+          jpegBytes: jpeg,
+          pdfBytes: pdf,
+          width: 1400,
+          height: 1980,
+          fixedIv: new Uint8Array(12).fill(3),
+        }),
+      /PDF ist für dieses Dokument nicht erlaubt/,
+      `${side} v${protocolVersion}`,
+    );
+    assert.ok(pdf.every((byte) => byte === 0));
+    assert.ok(jpeg.every((byte) => byte === 0));
+  }
+});
+
+test('complete PDFs travel for every full-page slot that the desktop accepts as PDF', async () => {
+  const { transfersCompletePdf } = await import('./file-capture.js');
+  const key = await importCaptureKey(new Uint8Array(32).fill(31));
+  const slots = [
+    'identity-document-000001',
+    'registration-certificate',
+    'registration-certificate-000001',
+    'social-security-number',
+    'tax-number',
+    'health-insurance-document',
+    'bank-proof',
+    'qualification-certificate-000001',
+    'qualification-certificate-000002',
+  ];
+  for (const side of slots) {
+    assert.equal(isPdfCapableCaptureSlot(side), true, side);
+    const jpeg = new Uint8Array([255, 216, 1, 255, 217]);
+    const pdf = new TextEncoder().encode('%PDF-1.7\n%%EOF');
+    const prepared = await prepareEncryptedCapture({
+      key,
+      sessionId: SESSION_ID,
+      phoneSession: 'phone',
+      side,
+      protocolVersion: '2',
+      jpegBytes: jpeg,
+      pdfBytes: pdf,
+      width: 1400,
+      height: 1980,
+      fixedIv: new Uint8Array(12).fill(4),
+    });
+    assert.equal(prepared.side, side);
+    disposePreparedCapture(prepared);
+  }
+  // The phone renderer and the encryption step agree on every slot.
+  for (const side of [
+    ...slots,
+    'resume',
+    'police-certificate',
+    'tax-id',
+    'id-front',
+    'id-back',
+    'passport-data',
+    'passport-photo',
+    'health-front',
+    'health-back',
+    'bank-card',
+    'driving-license-front',
+    'driving-license-back',
+  ]) {
+    assert.equal(
+      isPdfCapableCaptureSlot(side),
+      transfersCompletePdf(side),
+      side,
+    );
+  }
 });
