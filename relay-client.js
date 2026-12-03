@@ -280,6 +280,83 @@ export async function uploadChunksConcurrently(
   if (firstError) throw firstError;
 }
 
+/**
+ * A newer relay accepts several unchanged 64-KiB Base64 chunks in one
+ * request. Probe only the first group so a relay without this action rejects
+ * at most one request before the original per-chunk upload takes over.
+ */
+export async function uploadChunksWithBatchFallback(
+  chunks,
+  uploadBatch,
+  uploadChunk,
+  {
+    allowBatch = true,
+    batchSize = 8,
+    batchConcurrency = 4,
+    chunkConcurrency = 8,
+    onProgress = () => {},
+    onBatchUnsupported = () => {},
+  } = {},
+) {
+  if (!Array.isArray(chunks) || chunks.length < 1) {
+    throw new TypeError('Die Aufnahme ist unvollständig.');
+  }
+  if (typeof uploadBatch !== 'function' || typeof uploadChunk !== 'function') {
+    throw new TypeError('Die Upload-Funktion ist ungültig.');
+  }
+  if (!Number.isSafeInteger(batchSize) || batchSize < 2 || batchSize > 8) {
+    throw new TypeError('Die Batch-Größe ist ungültig.');
+  }
+  const uploadOneByOne = async () => {
+    await uploadChunksConcurrently(chunks, uploadChunk, {
+      maxConcurrency: chunkConcurrency,
+      onProgress,
+    });
+  };
+  if (!allowBatch || chunks.length === 1) {
+    await uploadOneByOne();
+    return allowBatch;
+  }
+
+  const batches = [];
+  for (let offset = 0; offset < chunks.length; offset += batchSize) {
+    batches.push(
+      chunks.slice(offset, offset + batchSize).map((chunkBase64, index) => ({
+        index: offset + index,
+        chunkBase64,
+      })),
+    );
+  }
+
+  try {
+    await uploadBatch(batches[0]);
+  } catch (error) {
+    if (
+      !(error instanceof RelayError) ||
+      error.retryable ||
+      !['invalid-response', 'too-large'].includes(error.code)
+    ) {
+      throw error;
+    }
+    onBatchUnsupported();
+    await uploadOneByOne();
+    return false;
+  }
+
+  let completed = batches[0].length;
+  onProgress(completed, chunks.length);
+  await uploadChunksConcurrently(
+    batches.slice(1),
+    async (_batchIndex, batch) => {
+      await uploadBatch(batch);
+      completed += batch.length;
+      onProgress(completed, chunks.length);
+    },
+    { maxConcurrency: batchConcurrency },
+  );
+  return true;
+}
+
 function discoveryWait(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }

@@ -16,7 +16,9 @@ import {
   PLAIN_CAPTURE_IV_BASE64URL,
   prepareEncryptedCapture,
   preparePlainCapture,
+  RelayError,
   uploadChunksConcurrently,
+  uploadChunksWithBatchFallback,
   waitForStaticSession,
 } from './relay-client.js';
 
@@ -641,6 +643,121 @@ test('chunk upload stops scheduling after a failure and waits for its running si
   assert.equal(await observed, expectedError);
   assert.equal(settled, true);
   assert.deepEqual(started, [0, 1]);
+});
+
+test('batch upload groups unchanged chunks into fewer requests and counts completed chunks', async () => {
+  const chunks = Array.from({ length: 17 }, (_value, index) => `chunk-${index}`);
+  const batches = [];
+  const singles = [];
+  const progress = [];
+  const supported = await uploadChunksWithBatchFallback(
+    chunks,
+    async (batch) => batches.push(batch),
+    async (index) => singles.push(index),
+    { onProgress: (completed, total) => progress.push([completed, total]) },
+  );
+
+  assert.equal(supported, true);
+  assert.equal(batches.length, 3);
+  assert.deepEqual(batches.map((batch) => batch.length), [8, 8, 1]);
+  assert.deepEqual(batches.flat(), chunks.map((chunkBase64, index) => ({
+    index, chunkBase64,
+  })));
+  assert.deepEqual(singles, []);
+  assert.deepEqual(progress, [[8, 17], [16, 17], [17, 17]]);
+});
+
+test('batch upload falls back after one old-relay rejection and keeps that decision on retry', async () => {
+  const chunks = Array.from({ length: 10 }, (_value, index) => `chunk-${index}`);
+  const singles = [];
+  let batchRequests = 0;
+  let batchSupported = true;
+  const oldRelay = async (_url, options) => {
+    const { action } = JSON.parse(options.body);
+    if (action === 'upload-batch') batchRequests += 1;
+    return new Response(JSON.stringify({
+      schemaVersion: 1,
+      action: action === 'upload-batch' ? '' : action,
+      status: action === 'upload-batch' ? 'failed' : 'received',
+      code: action === 'upload-batch' ? 'invalid-response' : undefined,
+      retryable: false,
+    }), { status: 200 });
+  };
+  const uploadBatch = async (batch) => callRelay(
+    'https://script.google.com/macros/s/example/exec',
+    'upload-batch',
+    { chunks: batch },
+    { fetchImpl: oldRelay },
+  );
+  const uploadChunk = async (index, chunk) => {
+    singles.push([index, chunk]);
+    await callRelay(
+      'https://script.google.com/macros/s/example/exec',
+      'upload',
+      { index, chunk },
+      { fetchImpl: oldRelay },
+    );
+  };
+  const options = {
+    onBatchUnsupported: () => { batchSupported = false; },
+    onProgress: () => {},
+  };
+
+  batchSupported = await uploadChunksWithBatchFallback(
+    chunks,
+    uploadBatch,
+    uploadChunk,
+    { ...options, allowBatch: batchSupported },
+  );
+  assert.equal(batchSupported, false);
+  assert.equal(batchRequests, 1);
+  assert.deepEqual(singles, chunks.map((chunk, index) => [index, chunk]));
+
+  await uploadChunksWithBatchFallback(
+    chunks,
+    uploadBatch,
+    uploadChunk,
+    { ...options, allowBatch: batchSupported },
+  );
+  assert.equal(batchRequests, 1);
+  assert.equal(singles.length, 20);
+});
+
+test('batch upload does not hide a genuine relay failure behind the fallback', async () => {
+  let singleCalls = 0;
+  await assert.rejects(
+    uploadChunksWithBatchFallback(
+      ['a', 'b'],
+      async () => {
+        throw new RelayError('Sitzung abgelaufen', false, 'unauthorized');
+      },
+      async () => { singleCalls += 1; },
+    ),
+    (error) => error instanceof RelayError && error.code === 'unauthorized',
+  );
+  assert.equal(singleCalls, 0);
+});
+
+test('fallback resends every chunk even if a rejected batch staged some first', async () => {
+  const chunks = Array.from({ length: 10 }, (_value, index) => `chunk-${index}`);
+  const staged = new Map();
+  const supported = await uploadChunksWithBatchFallback(
+    chunks,
+    async (batch) => {
+      batch.slice(0, 3).forEach(({ index, chunkBase64 }) => {
+        staged.set(index, chunkBase64);
+      });
+      throw new RelayError('Batch-Antwort ungültig', false, 'invalid-response');
+    },
+    async (index, chunkBase64) => {
+      staged.set(index, chunkBase64);
+    },
+  );
+  assert.equal(supported, false);
+  assert.deepEqual(
+    [...staged.entries()].sort(([left], [right]) => left - right),
+    chunks.map((chunk, index) => [index, chunk]),
+  );
 });
 
 test('CV PDF and JPEG preview share one authenticated container and input bytes are erased', async () => {

@@ -1249,8 +1249,24 @@ test('hiring v9 keeps Ausweis and Meldebescheinigung repeatable', () => {
       ['driving-license-front'],
       HIRING_DOCUMENT_SET_VERSION,
     ),
-    false,
+    true,
   );
+  const drivingLicence = HIRING_SCANNER_DOCUMENTS.find(
+    ({ id }) => id === 'driving-license',
+  );
+  assert.equal(
+    documentScanStatus(drivingLicence, ['driving-license-front']),
+    'in-progress',
+  );
+  assert.equal(
+    nextDocumentSlot(drivingLicence, ['driving-license-front']),
+    'driving-license-back',
+  );
+  assert.equal(
+    canCompleteDocumentSession(['health-front'], HIRING_DOCUMENT_SET_VERSION),
+    true,
+  );
+  assert.equal(canCompleteDocumentSession(['driving-license-front'], 9), false);
 });
 
 test('identity-only v5 locks the mobile choice and completes exactly one identity document', () => {

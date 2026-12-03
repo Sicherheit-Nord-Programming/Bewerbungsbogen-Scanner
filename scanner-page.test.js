@@ -195,6 +195,11 @@ test('document wizard keeps capture and file inputs distinct and uses local PDF 
   assert.match(html, /default-src 'none'/);
   assert.doesNotMatch(html, /<script[^>]+src="https:/);
   assert.match(script, /const UPLOAD_CONCURRENCY = 8;/);
+  assert.match(script, /batchUploadSupported = claimed\.supportsBatchUpload === true;/);
+  assert.match(
+    script,
+    /batchUploadSupported = await uploadChunksWithBatchFallback\(/,
+  );
   assert.match(script, /void preloadPhoneFileRenderer\(\)\.catch/);
   assert.match(script, /ui\.status\(statusText\)/);
   assert.match(script, /Foto wird übertragen …/);
@@ -315,6 +320,15 @@ test('portrait document scanner keeps the native camera view and adaptive edges'
     styles.match(/\.preview-frame \{[\s\S]*?\n\}/)?.[0] || '',
     /cursor: zoom-in/,
   );
+  assert.match(
+    styles.match(/\.preview-frame \{[\s\S]*?\n\}/)?.[0] || '',
+    /height: clamp\(220px, 42dvh, 360px\)/,
+  );
+  assert.match(
+    styles.match(/#preview \{[\s\S]*?\n\}/)?.[0] || '',
+    /object-fit: contain/,
+  );
+  assert.doesNotMatch(styles, /\.preview-frame\.is-original-photo/);
   assert.match(styles, /\.document-shutter\s*\{/);
   assert.doesNotMatch(
     styles,
@@ -1800,6 +1814,7 @@ export {
     assert.equal(scanner.hiringWizardState().nextText, 'Weiter');
 
     scanner.prepareHiringWizardTest(9, 4);
+    assert.equal(scanner.hiringWizardState().nextText, 'Später nachreichen');
     scanner.advanceAfterFinalizedDocumentSlot(
       'registration-certificate-000001',
     );
@@ -1817,7 +1832,7 @@ export {
 
     scanner.prepareHiringWizardTest(9, 2, ['health-front']);
     assert.equal(scanner.hiringWizardState().nextDisabled, false);
-    assert.equal(scanner.hiringWizardState().nextText, 'Später nachreichen');
+    assert.equal(scanner.hiringWizardState().nextText, 'Weiter');
     scanner.advanceWizard();
     assert.equal(scanner.hiringWizardState().currentDocumentId, 'bank-card');
     assert.deepEqual(scanner.documentLifecycleState().completedSlots, [
@@ -1832,6 +1847,28 @@ export {
       'health-front',
       'health-back',
     ]);
+
+    scanner.prepareHiringWizardTest(10, 2, ['health-front']);
+    assert.equal(scanner.hiringWizardState().nextText, 'Weiter');
+    assert.equal(scanner.hiringWizardState().nextDisabled, false);
+    assert.deepEqual(scanner.confirmableCompletedSlotsState(), ['health-front']);
+
+    scanner.prepareHiringWizardTest(10, 7);
+    assert.equal(scanner.hiringWizardState().currentDocumentId, 'driving-license');
+    assert.equal(scanner.hiringWizardState().nextText, 'Später nachreichen');
+    scanner.prepareHiringWizardTest(10, 7, ['driving-license-front']);
+    assert.equal(scanner.hiringWizardState().nextText, 'Weiter');
+    assert.equal(scanner.hiringWizardState().nextDisabled, false);
+    assert.deepEqual(scanner.confirmableCompletedSlotsState(), [
+      'driving-license-front',
+    ]);
+    scanner.advanceWizard();
+    assert.equal(scanner.hiringWizardState().currentDocumentId, 'police-certificate');
+    scanner.backWizardForTest();
+    assert.equal(scanner.wizardChoiceState().targetSlot, 'driving-license-back');
+    const finishIndex = scanner.hiringWizardState().availableDocumentIds.length;
+    scanner.prepareHiringWizardTest(10, finishIndex, ['driving-license-front']);
+    assert.equal(scanner.documentLifecycleState().finishDisabled, false);
 
     scanner.prepareHiringWizardTest(8, 0);
     assert.deepEqual(

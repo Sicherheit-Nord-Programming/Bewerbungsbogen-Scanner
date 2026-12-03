@@ -44,12 +44,12 @@ import {
   relayPageBackground,
   relayPageLayout,
   scannerDocumentsForSession,
-} from './scanner-core.js?v=20261203-fast-transfer-v41';
+} from './scanner-core.js?v=20261203-batch-review-v42';
 import {
   cancelDocumentRecognition,
   disposeDocumentRecognizer,
   recognizeDocumentCanvas,
-} from './document-recognizer.js?v=20261203-fast-transfer-v41';
+} from './document-recognizer.js?v=20261203-batch-review-v42';
 import {
   callRelayWithRecovery,
   createPhoneSession,
@@ -63,19 +63,20 @@ import {
   preparePlainCapture,
   RelayError,
   uploadChunksConcurrently,
+  uploadChunksWithBatchFallback,
   waitForStaticSession,
-} from './relay-client.js?v=20261203-fast-transfer-v41';
+} from './relay-client.js?v=20261203-batch-review-v42';
 
 import {
   pickPhoneFiles,
   preloadPhoneFileRenderer,
   renderPhoneFile,
-} from './file-capture.js?v=20261203-fast-transfer-v41';
+} from './file-capture.js?v=20261203-batch-review-v42';
 import {
   detectDocument,
   quadAspect,
   quadSize,
-} from './document-detector.js?v=20261203-fast-transfer-v41';
+} from './document-detector.js?v=20261203-batch-review-v42';
 import {
   applyDocumentCornerOffsets,
   createDocumentAutoCaptureState,
@@ -88,7 +89,7 @@ import {
   namedDocumentQuad,
   scaleDocumentQuad,
   updateDocumentAutoCaptureState,
-} from './document-scanner-controller.js?v=20261203-fast-transfer-v41';
+} from './document-scanner-controller.js?v=20261203-batch-review-v42';
 
 // The QR code opens "/". A browser may still hold an older cached copy of
 // that page, which then loads this newer script (Firebase serves the current
@@ -96,7 +97,7 @@ import {
 // elements, so the page reloads itself once under a fresh URL. The secure
 // fragment is re-attached; bootstrap-hash.js already moved it into memory.
 // index.html carries an element named after its exact version.
-const PAGE_VERSION = '20261203-fast-transfer-v41';
+const PAGE_VERSION = '20261203-batch-review-v42';
 const FRESH_PAGE_PARAMETER = 'seite';
 const STANDALONE_PREVIEW_HOST =
   'sicherheit-nord-ausweisscan--scanner-test-a6dnfer6.web.app';
@@ -157,6 +158,8 @@ const VIDEO_FALLBACK_MIN_SHARPNESS = 12;
 const CAPTURE_VIBRATION_PATTERN = [80, 40, 120];
 const RELAY_RECOVERY_DELAY_MS = 900;
 const UPLOAD_CONCURRENCY = 8;
+const UPLOAD_BATCH_CONCURRENCY = 4;
+let batchUploadSupported = false;
 const TAX_ID_PAGE_WIDTH = 1_400;
 const TAX_ID_PAGE_HEIGHT = 1_980;
 const CAMERA_FRAME_INSTRUCTION = 'Kamera ruhig über das Dokument halten.';
@@ -1982,7 +1985,7 @@ function ensureDocumentDetectorWorker() {
   try {
     const worker = new Worker(
       new URL(
-        './document-scanner-worker.js?v=20261203-fast-transfer-v41',
+        './document-scanner-worker.js?v=20261203-batch-review-v42',
         import.meta.url,
       ),
     );
@@ -3191,10 +3194,11 @@ function currentWizardDocument() {
   return availableDocuments()[wizardIndex] || null;
 }
 
-// The relay accepts the health card only as a pair. A lone side (deferred,
-// or left behind after switching to the set-10 document) stays uploaded but
-// is left out of the final confirmation.
+// Older document sets require both sides of the health card. In set 10, one
+// confirmed image is enough for health insurance and the driving licence.
 function confirmableCompletedSlots() {
+  if (documentSetVersion === HIRING_DOCUMENT_SET_VERSION)
+    return [...completedSlots];
   if (completedSlots.has('health-front') && completedSlots.has('health-back'))
     return [...completedSlots];
   return [...completedSlots].filter(
@@ -3268,7 +3272,14 @@ function renderDashboard() {
       : documentScanStatus(current, completedSlots)
     : null;
   const partial = currentStatus === 'in-progress';
-  const repeatableDocument = Boolean(current?.repeatable);
+  const partialCanContinue =
+    current?.id === 'health-card' ||
+    (documentSetVersion === HIRING_DOCUMENT_SET_VERSION &&
+      current?.id === 'driving-license');
+  const hasTransferredCurrent = Boolean(
+    current &&
+      [...completedSlots].some((slot) => documentAcceptsSlot(current, slot)),
+  );
   const typedNumber = nextSlot ? numberEntryProfile(nextSlot) : null;
   const identityOnly =
     documentSetVersion === IDENTITY_ONLY_DOCUMENT_SET_VERSION;
@@ -3351,10 +3362,10 @@ function renderDashboard() {
   elements.wizardBack.disabled = locked || wizardIndex === 0;
   elements.wizardNext.hidden = !current || uncapturedLastIdentityOption;
   elements.wizardNext.disabled =
-    locked || (partial && current?.id !== 'health-card');
+    locked || (partial && !partialCanContinue);
   elements.wizardNext.textContent = choosePassport
     ? 'Reisepass verwenden'
-    : repeatableDocument && currentStatus === 'complete'
+    : hasTransferredCurrent
       ? 'Weiter'
       : nextSlot
         ? 'Später nachreichen'
@@ -3378,11 +3389,16 @@ function advanceWizard() {
     current &&
     documentScanStatus(current, completedSlots) === 'in-progress'
   ) {
-    // A confirmed front side may already be present at the encrypted relay.
-    // Leave this document out of the final confirmation without forgetting
-    // the uploaded front. If the applicant returns during this session, only
-    // the back still has to be added; the relay never has to overwrite a side.
-    if (current.id !== 'health-card') return;
+    // Keep the first confirmed image at the relay. The applicant can return
+    // and add another side, but set 10 can proceed with one image.
+    if (
+      current.id !== 'health-card' &&
+      !(
+        documentSetVersion === HIRING_DOCUMENT_SET_VERSION &&
+        current.id === 'driving-license'
+      )
+    )
+      return;
     deferredDocumentIds.add(current.id);
   }
   wizardIndex = Math.min(wizardIndex + 1, availableDocuments().length);
@@ -4167,8 +4183,34 @@ async function transferPreparedPayload(
 ) {
   ui.progress(0);
   ui.status(statusText);
-  await uploadChunksConcurrently(
+  const uploadOptions = {
+    waitImpl: wait,
+    shouldContinue: () => !sessionClosed,
+    retryDelayMs: RELAY_RECOVERY_DELAY_MS,
+  };
+  batchUploadSupported = await uploadChunksWithBatchFallback(
     prepared.chunks,
+    async (chunks) => {
+      const response = await callScannerRelay(
+        endpoint,
+        'upload-batch',
+        {
+          sessionId,
+          phoneSession,
+          side: prepared.side,
+          totalChunks: prepared.chunks.length,
+          chunks,
+        },
+        uploadOptions,
+      );
+      if (!['received', 'already-finalized'].includes(response.status)) {
+        throw new RelayError(
+          'Der Dienst hat einen unerwarteten Status geliefert.',
+          false,
+          'invalid-response',
+        );
+      }
+    },
     async (index, chunkBase64) => {
       await callScannerRelay(
         endpoint,
@@ -4181,17 +4223,18 @@ async function transferPreparedPayload(
           totalChunks: prepared.chunks.length,
           chunkBase64,
         },
-        {
-          waitImpl: wait,
-          shouldContinue: () => !sessionClosed,
-          retryDelayMs: RELAY_RECOVERY_DELAY_MS,
-        },
+        uploadOptions,
       );
     },
     {
-      maxConcurrency: UPLOAD_CONCURRENCY,
+      allowBatch: batchUploadSupported,
+      batchConcurrency: UPLOAD_BATCH_CONCURRENCY,
+      chunkConcurrency: UPLOAD_CONCURRENCY,
       onProgress: (completed, total) => {
         ui.progress((completed / total) * 90);
+      },
+      onBatchUnsupported: () => {
+        batchUploadSupported = false;
       },
     },
   );
@@ -4314,7 +4357,7 @@ function advanceAfterFinalizedDocumentSlot(finalizedSide) {
   completedSlots.add(finalizedSide);
   const current = currentWizardDocument();
   if (
-    current?.id === 'health-card' &&
+    (current?.id === 'health-card' || current?.id === 'driving-license') &&
     documentScanStatus(current, completedSlots) === 'complete'
   ) {
     deferredDocumentIds.delete(current.id);
@@ -5391,6 +5434,7 @@ async function start() {
         'invalid-response',
       );
     }
+    batchUploadSupported = claimed.supportsBatchUpload === true;
     if (protocolVersion === '2') {
       const claimedDocumentSetVersion = claimed.documentSetVersion ?? 2;
       if (

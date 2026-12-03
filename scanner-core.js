@@ -960,12 +960,21 @@ export function canCompleteDocumentSession(
     const passport = completed.size === 1 && completed.has('passport-data');
     return identityCard || passport;
   }
-  const statuses = scannerDocumentsForVersion(documentSetVersion).map(
+  const documents = scannerDocumentsForVersion(documentSetVersion);
+  const statuses = documents.map(
     (documentDefinition) =>
       documentScanStatus(documentDefinition, completedSlots),
   );
+  const hasDisallowedPartial = statuses.some((status, index) => {
+    if (status !== 'in-progress') return false;
+    return !(
+      documentSetVersion === HIRING_DOCUMENT_SET_VERSION &&
+      (documents[index].id === 'health-card' ||
+        documents[index].id === 'driving-license')
+    );
+  });
   return (
-    !statuses.includes('in-progress') &&
+    !hasDisallowedPartial &&
     (documentSetVersion === HIRING_DOCUMENT_SET_VERSION ||
       statuses.includes('complete'))
   );

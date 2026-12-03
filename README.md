@@ -81,13 +81,19 @@ Jeder Aufruf ist ein preflight-freier POST direkt an `e`:
 ```json
 {
   "schemaVersion": 1,
-  "action": "discover|claim|upload|finalize|confirm",
+  "action": "discover|claim|upload|upload-batch|finalize|confirm",
   "request": {}
 }
 ```
 
 Der Content-Type lautet `text/plain;charset=UTF-8`. Die Request-Felder
 entsprechen dem verschlüsselten Apps-Script-Relay-Protokoll.
+Mit dem aktualisierten Relay fasst `upload-batch` bis zu acht unveränderte
+64-KiB-Base64-Chunks in einem POST zusammen. Fehlt die Batch-Kennung in der
+`claim`-Antwort eines älteren Relays, nutzt der Scanner sofort `upload`.
+Falls ein gemischter Server trotz Kennung die Batch-Aktion ablehnt, sendet
+der Scanner alle Chunks erneut über `upload` und merkt sich den Fallback.
+Die Beschleunigung durch Batches setzt das aktualisierte Relay voraus.
 
 ## Vorschau ohne Desktop-App
 

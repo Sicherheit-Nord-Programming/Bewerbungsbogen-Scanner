@@ -835,16 +835,6 @@ button {
   display: none;
 }
 
-.preview-frame.is-passport {
-  aspect-ratio: 125 / 88;
-}
-
-.preview-frame.is-tax-id {
-  max-width: 360px;
-  aspect-ratio: 210 / 297;
-  border-radius: 12px;
-}
-
 .countdown {
   display: none;
 }
@@ -1059,7 +1049,8 @@ button {
   display: block;
   width: 100%;
   max-width: 430px;
-  aspect-ratio: 85.6 / 53.98;
+  height: clamp(220px, 42vh, 360px);
+  height: clamp(220px, 42dvh, 360px);
   margin: 0 auto;
   padding: 0;
   overflow: hidden;
@@ -1090,24 +1081,6 @@ button {
   width: 100%;
   height: 100%;
   object-fit: contain;
-}
-
-.preview-frame.is-original-photo {
-  aspect-ratio: auto;
-}
-
-.preview-frame.is-original-photo #preview {
-  height: auto;
-  max-height: 65vh;
-  max-height: 65dvh;
-}
-
-.preview-frame.is-tax-id #preview {
-  position: static;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  transform: none;
 }
 
 .consent {
@@ -1170,6 +1143,8 @@ button {
   .preview-frame {
     max-width: min(74vw, 70vh, 380px);
     max-width: min(74dvw, 70dvh, 380px);
+    height: clamp(150px, 42vh, 250px);
+    height: clamp(150px, 42dvh, 250px);
   }
 }
 
