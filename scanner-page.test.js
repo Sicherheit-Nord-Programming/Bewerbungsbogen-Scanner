@@ -1530,6 +1530,111 @@ export {
       'start-resumable',
       'complete-resumable',
     ]);
+
+    // A browser-level Drive failure must free its staging slot before the
+    // existing relay upload can accept this same document.
+    scanner.prepareResumableTransferTest();
+    const directFallbackActions = [];
+    defineGlobal('fetch', async (url, options) => {
+      if (String(url).startsWith('https://www.googleapis.com/upload/drive/')) {
+        directFallbackActions.push('drive-blocked');
+        throw new TypeError('browser blocked cross-origin request');
+      }
+      const { action, request } = JSON.parse(options.body);
+      directFallbackActions.push(action);
+      assert.equal(request.side, resumablePayload.side);
+      if (action === 'start-resumable') {
+        return relayResponse(action, 'upload-ready', {
+          uploadUrl: uploadUrl('blocked_browser'),
+        });
+      }
+      if (action === 'abort-resumable') {
+        return relayResponse(action, 'aborted');
+      }
+      if (action === 'upload') {
+        assert.equal(request.chunkBase64, 'qrvM');
+        return relayResponse(action, 'received');
+      }
+      assert.equal(action, 'finalize');
+      return relayResponse(action, 'finalized');
+    });
+    await scanner.transferPreparedPayload(resumablePayload, resumableUi);
+    assert.deepEqual(
+      directFallbackActions.filter((action) => action !== 'drive-blocked'),
+      ['start-resumable', 'abort-resumable', 'upload', 'finalize'],
+    );
+
+    scanner.prepareResumableTransferTest();
+    const secondPayload = {
+      ...resumablePayload,
+      side: 'health-card',
+      ciphertext: Uint8Array.from([0xaa, 0xbb, 0xcc]),
+      chunks: null,
+      manifest: { ...resumableManifest, side: 'health-card' },
+    };
+    const releaseFirstLegacyUpload = deferred();
+    let activeLegacySide = '';
+    let legacyUploadCalls = 0;
+    defineGlobal('fetch', async (url, options) => {
+      if (String(url).startsWith('https://www.googleapis.com/upload/drive/')) {
+        throw new TypeError('browser blocked cross-origin request');
+      }
+      const { action, request } = JSON.parse(options.body);
+      if (action === 'start-resumable') {
+        return relayResponse(action, 'upload-ready', {
+          uploadUrl: uploadUrl(`blocked_${request.side}`),
+        });
+      }
+      if (action === 'abort-resumable') {
+        return relayResponse(action, 'aborted');
+      }
+      if (action === 'upload') {
+        assert.equal(activeLegacySide, '', 'legacy staging is serialized');
+        activeLegacySide = request.side;
+        legacyUploadCalls += 1;
+        if (legacyUploadCalls === 1) await releaseFirstLegacyUpload.promise;
+        return relayResponse(action, 'received');
+      }
+      assert.equal(action, 'finalize');
+      assert.equal(activeLegacySide, request.side);
+      activeLegacySide = '';
+      return relayResponse(action, 'finalized');
+    });
+    const concurrentFallbacks = Promise.all([
+      scanner.transferPreparedPayload(resumablePayload, resumableUi),
+      scanner.transferPreparedPayload(secondPayload, resumableUi),
+    ]);
+    assert.equal(await waitUntil(() => legacyUploadCalls === 1), true);
+    assert.equal(legacyUploadCalls, 1);
+    releaseFirstLegacyUpload.resolve();
+    await concurrentFallbacks;
+    assert.equal(legacyUploadCalls, 2);
+
+    // A rejected upload is different from a browser/network interruption.
+    // It must not be hidden by the legacy transport.
+    scanner.prepareResumableTransferTest();
+    const rejectedUploadActions = [];
+    defineGlobal('fetch', async (url, options) => {
+      if (String(url).startsWith('https://www.googleapis.com/upload/drive/')) {
+        rejectedUploadActions.push('drive-rejected');
+        return new Response(null, { status: 403 });
+      }
+      const { action } = JSON.parse(options.body);
+      rejectedUploadActions.push(action);
+      assert.equal(action, 'start-resumable');
+      return relayResponse(action, 'upload-ready', {
+        uploadUrl: uploadUrl('rejected_upload'),
+      });
+    });
+    await assert.rejects(
+      scanner.transferPreparedPayload(resumablePayload, resumableUi),
+      (error) =>
+        error?.name === 'RelayError' && error.code === 'upload-http-403',
+    );
+    assert.deepEqual(rejectedUploadActions, [
+      'start-resumable',
+      'drive-rejected',
+    ]);
     const previewLocation = {
       hostname: 'sicherheit-nord-ausweisscan--scanner-test-a6dnfer6.web.app',
       search: '?demo=1',
@@ -3124,6 +3229,15 @@ export {
     });
     failNextTransferSide = 'registration-certificate-000001';
     const firstFinish = scanner.finishDocumentSession();
+    assert.equal(element('finish-transfer-progress').hidden, false);
+    assert.equal(
+      element('finish-transfer-progress').classList.contains('is-active'),
+      true,
+    );
+    assert.equal(
+      element('finish-transfer-track').attributes.get('aria-valuetext'),
+      'Übertragung läuft',
+    );
     const bothTransfersStarted = await waitUntil(
       () => transferredPayloads.length === transfersBeforeQueuedFinish + 2,
     );
@@ -3131,6 +3245,7 @@ export {
     transferHoldSide = null;
     transferHold = null;
     await firstFinish;
+    assert.equal(element('finish-transfer-progress').hidden, true);
     assert.equal(
       bothTransfersStarted,
       true,
@@ -3162,6 +3277,7 @@ export {
     ]);
 
     await scanner.finishDocumentSession();
+    assert.equal(element('finish-transfer-progress').hidden, true);
     assert.equal(confirmations, confirmationsBeforeQueuedFinish + 1);
     assert.equal(scanner.documentLifecycleState().state, 'complete');
     assert.equal(scanner.documentLifecycleState().sessionClosed, true);

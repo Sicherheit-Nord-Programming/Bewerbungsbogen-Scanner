@@ -494,6 +494,44 @@ button {
   margin-top: 18px;
 }
 
+.finish-transfer-progress {
+  margin-top: 14px;
+}
+
+.finish-transfer-track {
+  position: relative;
+  height: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e3e9db;
+}
+
+.finish-transfer-track span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: #71843d;
+  transition: width 180ms ease;
+}
+
+.finish-transfer-progress.is-active .finish-transfer-track::after {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -24%;
+  width: 24%;
+  background: rgba(99, 126, 48, 0.4);
+  content: '';
+  animation: finish-transfer-moving 1.25s linear infinite;
+}
+
+@keyframes finish-transfer-moving {
+  to {
+    left: 100%;
+  }
+}
+
 .document-finish[hidden] {
   display: none;
 }
@@ -952,6 +990,7 @@ button {
 .review {
   padding-left: max(16px, calc(env(safe-area-inset-left) + 12px));
   padding-right: max(16px, calc(env(safe-area-inset-right) + 12px));
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .capture-processing-card,
@@ -965,6 +1004,11 @@ button {
   box-shadow: 0 15px 46px rgba(18, 34, 61, 0.16);
 }
 
+.review-card {
+  min-width: 0;
+  justify-self: center;
+}
+
 .capture-processing-card h1,
 .review-card h1,
 .fatal-card h1,
@@ -973,7 +1017,15 @@ button {
 }
 
 #review-title {
+  display: grid;
+  height: 2.4em;
+  margin-top: 0;
+  place-items: center;
+  overflow-y: auto;
+  font-size: clamp(1.45rem, 4.8vw, 1.8rem);
+  line-height: 1.2;
   text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .capture-processing-card {
@@ -1048,9 +1100,11 @@ button {
   position: relative;
   display: block;
   width: 100%;
-  max-width: 430px;
+  min-width: 0;
+  max-width: 576px;
   height: clamp(220px, 42vh, 360px);
   height: clamp(220px, 42dvh, 360px);
+  aspect-ratio: auto;
   margin: 0 auto;
   padding: 0;
   overflow: hidden;
@@ -1079,6 +1133,7 @@ button {
 #preview {
   display: block;
   width: 100%;
+  min-width: 0;
   height: 100%;
   object-fit: contain;
 }
@@ -1098,6 +1153,12 @@ button {
   flex: 0 0 auto;
   width: 22px;
   height: 22px;
+}
+
+.review .consent {
+  height: 118px;
+  overflow-y: auto;
+  align-items: center;
 }
 
 .progress {

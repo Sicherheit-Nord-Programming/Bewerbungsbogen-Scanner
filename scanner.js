@@ -44,12 +44,12 @@ import {
   relayPageBackground,
   relayPageLayout,
   scannerDocumentsForSession,
-} from './scanner-core.js?v=20261203-final-upload-v44';
+} from './scanner-core.js?v=20261203-final-upload-v45';
 import {
   cancelDocumentRecognition,
   disposeDocumentRecognizer,
   recognizeDocumentCanvas,
-} from './document-recognizer.js?v=20261203-final-upload-v44';
+} from './document-recognizer.js?v=20261203-final-upload-v45';
 import {
   callRelayWithRecovery,
   createPhoneSession,
@@ -68,18 +68,18 @@ import {
   uploadChunksWithBatchFallback,
   uploadResumablePayload,
   waitForStaticSession,
-} from './relay-client.js?v=20261203-final-upload-v44';
+} from './relay-client.js?v=20261203-final-upload-v45';
 
 import {
   pickPhoneFiles,
   preloadPhoneFileRenderer,
   renderPhoneFile,
-} from './file-capture.js?v=20261203-final-upload-v44';
+} from './file-capture.js?v=20261203-final-upload-v45';
 import {
   detectDocument,
   quadAspect,
   quadSize,
-} from './document-detector.js?v=20261203-final-upload-v44';
+} from './document-detector.js?v=20261203-final-upload-v45';
 import {
   applyDocumentCornerOffsets,
   createDocumentAutoCaptureState,
@@ -92,7 +92,7 @@ import {
   namedDocumentQuad,
   scaleDocumentQuad,
   updateDocumentAutoCaptureState,
-} from './document-scanner-controller.js?v=20261203-final-upload-v44';
+} from './document-scanner-controller.js?v=20261203-final-upload-v45';
 
 // The QR code opens "/". A browser may still hold an older cached copy of
 // that page, which then loads this newer script (Firebase serves the current
@@ -100,7 +100,7 @@ import {
 // elements, so the page reloads itself once under a fresh URL. The secure
 // fragment is re-attached; bootstrap-hash.js already moved it into memory.
 // index.html carries an element named after its exact version.
-const PAGE_VERSION = '20261203-final-upload-v44';
+const PAGE_VERSION = '20261203-final-upload-v45';
 const FRESH_PAGE_PARAMETER = 'seite';
 const STANDALONE_PREVIEW_HOST =
   'sicherheit-nord-ausweisscan--scanner-test-a6dnfer6.web.app';
@@ -164,6 +164,7 @@ const UPLOAD_CONCURRENCY = 8;
 const UPLOAD_BATCH_CONCURRENCY = 4;
 let batchUploadSupported = false;
 let resumableUploadSupported = false;
+let legacyUploadTail = Promise.resolve();
 const TAX_ID_PAGE_WIDTH = 1_400;
 const TAX_ID_PAGE_HEIGHT = 1_980;
 const CAMERA_FRAME_INSTRUCTION = 'Kamera ruhig über das Dokument halten.';
@@ -207,6 +208,9 @@ const elements = Object.fromEntries(
     'wizard-next',
     'document-finish',
     'finish-session',
+    'finish-transfer-progress',
+    'finish-transfer-track',
+    'finish-transfer-fill',
     'dashboard-status',
     'identity',
     'identity-title',
@@ -1268,6 +1272,24 @@ function setProgress(percent) {
   elements.uploadProgress.firstElementChild.style.width = `${Math.max(0, Math.min(100, percent))}%`;
 }
 
+function setFinishTransferProgress(percent) {
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+  elements.finishTransferFill.style.width = `${clamped}%`;
+  if (
+    clamped === 0 &&
+    elements.finishTransferProgress.classList.contains('is-active')
+  ) {
+    elements.finishTransferTrack.removeAttribute('aria-valuenow');
+    elements.finishTransferTrack.setAttribute(
+      'aria-valuetext',
+      'Übertragung läuft',
+    );
+  } else {
+    elements.finishTransferTrack.setAttribute('aria-valuenow', String(clamped));
+    elements.finishTransferTrack.removeAttribute('aria-valuetext');
+  }
+}
+
 function wait(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
@@ -2004,7 +2026,7 @@ function ensureDocumentDetectorWorker() {
   try {
     const worker = new Worker(
       new URL(
-        './document-scanner-worker.js?v=20261203-final-upload-v44',
+        './document-scanner-worker.js?v=20261203-final-upload-v45',
         import.meta.url,
       ),
     );
@@ -2652,11 +2674,6 @@ function showCaptureReview(result, consentCopy) {
     'is-original-photo',
     originalPhoto,
   );
-  elements.preview.parentElement.style.aspectRatio = originalPhoto
-    ? 'auto'
-    : result.width && result.height
-      ? `${result.width} / ${result.height}`
-      : '';
   elements.reviewTitle.textContent = reviewDocumentTitle();
   elements.consentLabel.textContent = standalonePreviewActive
     ? 'Ich habe die Aufnahme geprüft und möchte im Test fortfahren.'
@@ -4206,195 +4223,154 @@ async function transferPreparedPayload(
     retryDelayMs: RELAY_RECOVERY_DELAY_MS,
   };
   if (resumableUploadSupported) {
-    const rawBytes = prepared.payload ?? prepared.ciphertext;
-    let putSucceeded = false;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const started = await callScannerRelay(
-        endpoint,
-        'start-resumable',
-        { ...prepared.manifest, origin: window.location.origin },
-        uploadOptions,
-      );
-      if (Number.isSafeInteger(started.expiresAt)) {
-        scheduleExpiry(started.expiresAt);
-      }
-      if (started.status === 'upload-ready') {
-        try {
-          await uploadResumablePayload(started.uploadUrl, rawBytes, {
-            shouldContinue: () => !sessionClosed,
-          });
-        } catch (error) {
-          if (
-            !(error instanceof RelayError) ||
-            error.code !== 'upload-session-expired'
-          ) {
-            throw error;
-          }
-          await callScannerRelay(
-            endpoint,
-            'abort-resumable',
-            { sessionId, phoneSession, side: prepared.side },
-            uploadOptions,
-          );
-          if (attempt === 1) throw error;
-          continue;
-        }
-      } else if (
-        !['uploaded', 'already-finalized', 'finalized'].includes(started.status)
-      ) {
-        throw new RelayError(
-          'Der Dienst hat einen unerwarteten Upload-Status geliefert.',
-          false,
-          'invalid-response',
-        );
-      }
-      putSucceeded = true;
-      break;
-    }
-    if (!putSucceeded) {
-      throw new RelayError(
-        'Die Upload-Sitzung konnte nicht erneuert werden.',
-        true,
-        'upload-session-expired',
-      );
-    }
-    ui.progress(90);
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      try {
-        const completed = await callScannerRelay(
+    try {
+      const rawBytes = prepared.payload ?? prepared.ciphertext;
+      let putSucceeded = false;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const started = await callScannerRelay(
           endpoint,
-          'complete-resumable',
-          prepared.manifest,
+          'start-resumable',
+          { ...prepared.manifest, origin: window.location.origin },
           uploadOptions,
         );
-        if (completed.status !== 'finalized') {
+        if (Number.isSafeInteger(started.expiresAt)) {
+          scheduleExpiry(started.expiresAt);
+        }
+        if (started.status === 'upload-ready') {
+          try {
+            await uploadResumablePayload(started.uploadUrl, rawBytes, {
+              shouldContinue: () => !sessionClosed,
+            });
+          } catch (error) {
+            if (
+              !(error instanceof RelayError) ||
+              error.code !== 'upload-session-expired'
+            ) {
+              throw error;
+            }
+            await callScannerRelay(
+              endpoint,
+              'abort-resumable',
+              { sessionId, phoneSession, side: prepared.side },
+              uploadOptions,
+            );
+            if (attempt === 1) throw error;
+            continue;
+          }
+        } else if (
+          !['uploaded', 'already-finalized', 'finalized'].includes(
+            started.status,
+          )
+        ) {
           throw new RelayError(
             'Der Dienst hat einen unerwarteten Upload-Status geliefert.',
             false,
             'invalid-response',
           );
         }
-        ui.progress(100);
-        return;
-      } catch (error) {
-        if (
-          !(error instanceof RelayError) ||
-          error.code !== 'not-ready' ||
-          attempt === 3
-        ) {
-          throw error;
-        }
-        await wait(600);
+        putSucceeded = true;
+        break;
       }
-    }
-  }
-  ensureCaptureChunks(prepared);
-  batchUploadSupported = await uploadChunksWithBatchFallback(
-    prepared.chunks,
-    async (chunks) => {
-      const response = await callScannerRelay(
+      if (!putSucceeded) {
+        throw new RelayError(
+          'Die Upload-Sitzung konnte nicht erneuert werden.',
+          true,
+          'upload-session-expired',
+        );
+      }
+      ui.progress(90);
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        try {
+          const completed = await callScannerRelay(
+            endpoint,
+            'complete-resumable',
+            prepared.manifest,
+            uploadOptions,
+          );
+          if (completed.status !== 'finalized') {
+            throw new RelayError(
+              'Der Dienst hat einen unerwarteten Upload-Status geliefert.',
+              false,
+              'invalid-response',
+            );
+          }
+          ui.progress(100);
+          return;
+        } catch (error) {
+          if (
+            !(error instanceof RelayError) ||
+            error.code !== 'not-ready' ||
+            attempt === 3
+          ) {
+            throw error;
+          }
+          await wait(600);
+        }
+      }
+    } catch (error) {
+      // A browser can block the direct Drive request even when the relay is
+      // reachable. Free that slot before using the established relay upload.
+      if (
+        !(error instanceof RelayError) ||
+        error.code !== 'upload-interrupted'
+      ) {
+        throw error;
+      }
+      const aborted = await callScannerRelay(
         endpoint,
-        'upload-batch',
-        {
-          sessionId,
-          phoneSession,
-          side: prepared.side,
-          totalChunks: prepared.chunks.length,
-          chunks,
-        },
+        'abort-resumable',
+        { sessionId, phoneSession, side: prepared.side },
         uploadOptions,
       );
-      if (!['received', 'already-finalized'].includes(response.status)) {
+      if (aborted.status === 'finalized') {
+        ui.progress(100);
+        return;
+      }
+      if (aborted.status !== 'aborted') {
         throw new RelayError(
-          'Der Dienst hat einen unerwarteten Status geliefert.',
+          'Der Dienst hat einen unerwarteten Upload-Status geliefert.',
           false,
           'invalid-response',
         );
       }
-    },
-    async (index, chunkBase64) => {
-      await callScannerRelay(
-        endpoint,
-        'upload',
-        {
-          sessionId,
-          phoneSession,
-          side: prepared.side,
-          index,
-          totalChunks: prepared.chunks.length,
-          chunkBase64,
-        },
-        uploadOptions,
-      );
-    },
-    {
-      allowBatch: batchUploadSupported,
-      confirmedBatchSupport: batchUploadSupported,
-      batchConcurrency: UPLOAD_BATCH_CONCURRENCY,
-      chunkConcurrency: UPLOAD_CONCURRENCY,
-      onProgress: (completed, total) => {
-        ui.progress((completed / total) * 90);
+      resumableUploadSupported = false;
+      ui.progress(0);
+    }
+  }
+  // The relay's chunk staging area accepts only one document at a time.
+  // Several direct uploads may fail together, so serialize their fallback.
+  const previousLegacyUpload = legacyUploadTail;
+  let releaseLegacyUpload;
+  legacyUploadTail = new Promise((resolve) => {
+    releaseLegacyUpload = resolve;
+  });
+  await previousLegacyUpload;
+  try {
+    ensureCaptureChunks(prepared);
+    batchUploadSupported = await uploadChunksWithBatchFallback(
+      prepared.chunks,
+      async (chunks) => {
+        const response = await callScannerRelay(
+          endpoint,
+          'upload-batch',
+          {
+            sessionId,
+            phoneSession,
+            side: prepared.side,
+            totalChunks: prepared.chunks.length,
+            chunks,
+          },
+          uploadOptions,
+        );
+        if (!['received', 'already-finalized'].includes(response.status)) {
+          throw new RelayError(
+            'Der Dienst hat einen unerwarteten Status geliefert.',
+            false,
+            'invalid-response',
+          );
+        }
       },
-      onBatchUnsupported: () => {
-        batchUploadSupported = false;
-      },
-    },
-  );
-  // Finalize is a required integrity check, not a second user-facing phase.
-  // Keep one continuous upload status instead of looking like an extra wait.
-  ui.progress(90);
-  for (let attempt = 0; attempt < MAX_FINALIZE_ATTEMPTS; attempt += 1) {
-    const response = await callScannerRelay(
-      endpoint,
-      'finalize',
-      prepared.manifest,
-      {
-        waitImpl: wait,
-        shouldContinue: () => !sessionClosed,
-        retryDelayMs: RELAY_RECOVERY_DELAY_MS,
-      },
-    );
-    if (response.status === 'finalized') {
-      ui.progress(100);
-      return;
-    }
-    if (
-      response.status !== 'missing' ||
-      !Array.isArray(response.missingIndices) ||
-      response.missingIndices.length < 1
-    ) {
-      throw new RelayError(
-        'Der Dienst hat einen unerwarteten Status geliefert.',
-        false,
-        'invalid-response',
-      );
-    }
-    const missing = [...new Set(response.missingIndices)];
-    if (
-      missing.length !== response.missingIndices.length ||
-      missing.some(
-        (index) =>
-          !Number.isSafeInteger(index) ||
-          index < 0 ||
-          index >= prepared.chunks.length,
-      )
-    ) {
-      throw new RelayError(
-        'Der Dienst hat einen unerwarteten Status geliefert.',
-        false,
-        'invalid-response',
-      );
-    }
-    if (attempt === MAX_FINALIZE_ATTEMPTS - 1) {
-      throw new RelayError(
-        'Die Übertragung ist noch nicht vollständig. Bitte erneut versuchen.',
-        true,
-        'chunks-missing',
-      );
-    }
-    await uploadChunksConcurrently(
-      missing,
-      async (_missingIndex, index) => {
+      async (index, chunkBase64) => {
         await callScannerRelay(
           endpoint,
           'upload',
@@ -4404,17 +4380,102 @@ async function transferPreparedPayload(
             side: prepared.side,
             index,
             totalChunks: prepared.chunks.length,
-            chunkBase64: prepared.chunks[index],
+            chunkBase64,
           },
-          {
-            waitImpl: wait,
-            shouldContinue: () => !sessionClosed,
-            retryDelayMs: RELAY_RECOVERY_DELAY_MS,
-          },
+          uploadOptions,
         );
       },
-      { maxConcurrency: UPLOAD_CONCURRENCY },
+      {
+        allowBatch: batchUploadSupported,
+        confirmedBatchSupport: batchUploadSupported,
+        batchConcurrency: UPLOAD_BATCH_CONCURRENCY,
+        chunkConcurrency: UPLOAD_CONCURRENCY,
+        onProgress: (completed, total) => {
+          ui.progress((completed / total) * 90);
+        },
+        onBatchUnsupported: () => {
+          batchUploadSupported = false;
+        },
+      },
     );
+    // Finalize is a required integrity check, not a second user-facing phase.
+    // Keep one continuous upload status instead of looking like an extra wait.
+    ui.progress(90);
+    for (let attempt = 0; attempt < MAX_FINALIZE_ATTEMPTS; attempt += 1) {
+      const response = await callScannerRelay(
+        endpoint,
+        'finalize',
+        prepared.manifest,
+        {
+          waitImpl: wait,
+          shouldContinue: () => !sessionClosed,
+          retryDelayMs: RELAY_RECOVERY_DELAY_MS,
+        },
+      );
+      if (response.status === 'finalized') {
+        ui.progress(100);
+        return;
+      }
+      if (
+        response.status !== 'missing' ||
+        !Array.isArray(response.missingIndices) ||
+        response.missingIndices.length < 1
+      ) {
+        throw new RelayError(
+          'Der Dienst hat einen unerwarteten Status geliefert.',
+          false,
+          'invalid-response',
+        );
+      }
+      const missing = [...new Set(response.missingIndices)];
+      if (
+        missing.length !== response.missingIndices.length ||
+        missing.some(
+          (index) =>
+            !Number.isSafeInteger(index) ||
+            index < 0 ||
+            index >= prepared.chunks.length,
+        )
+      ) {
+        throw new RelayError(
+          'Der Dienst hat einen unerwarteten Status geliefert.',
+          false,
+          'invalid-response',
+        );
+      }
+      if (attempt === MAX_FINALIZE_ATTEMPTS - 1) {
+        throw new RelayError(
+          'Die Übertragung ist noch nicht vollständig. Bitte erneut versuchen.',
+          true,
+          'chunks-missing',
+        );
+      }
+      await uploadChunksConcurrently(
+        missing,
+        async (_missingIndex, index) => {
+          await callScannerRelay(
+            endpoint,
+            'upload',
+            {
+              sessionId,
+              phoneSession,
+              side: prepared.side,
+              index,
+              totalChunks: prepared.chunks.length,
+              chunkBase64: prepared.chunks[index],
+            },
+            {
+              waitImpl: wait,
+              shouldContinue: () => !sessionClosed,
+              retryDelayMs: RELAY_RECOVERY_DELAY_MS,
+            },
+          );
+        },
+        { maxConcurrency: UPLOAD_CONCURRENCY },
+      );
+    }
+  } finally {
+    releaseLegacyUpload();
   }
 }
 
@@ -4714,11 +4775,29 @@ async function finishDocumentSession() {
 
   busy = true;
   pendingConfirm = true;
-  elements.dashboardStatus.textContent = '';
+  elements.dashboardStatus.textContent =
+    'Fotos und Dateien werden übertragen …';
+  elements.finishTransferProgress.hidden = false;
+  elements.finishTransferProgress.classList.add('is-active');
+  setFinishTransferProgress(0);
   renderDashboard();
 
   try {
     const queued = [...queuedDocumentCaptures];
+    const progressBySide = new Map(
+      queued.map(([queuedSide]) => [queuedSide, 0]),
+    );
+    const updateOverallProgress = (queuedSide, percent) => {
+      progressBySide.set(
+        queuedSide,
+        Math.max(progressBySide.get(queuedSide) || 0, percent),
+      );
+      const completedPercent = [...progressBySide.values()].reduce(
+        (sum, current) => sum + current,
+        0,
+      );
+      setFinishTransferProgress((completedPercent / queued.length) * 0.95);
+    };
     let nextQueueIndex = 0;
     let uploadFailure = null;
     const uploadNext = async () => {
@@ -4733,10 +4812,11 @@ async function finishDocumentSession() {
               status: (text) => {
                 elements.dashboardStatus.textContent = text;
               },
-              progress: () => {},
+              progress: (percent) => updateOverallProgress(queuedSide, percent),
             },
             'Fotos und Dateien werden übertragen …',
           );
+          updateOverallProgress(queuedSide, 100);
           queuedDocumentCaptures.delete(queuedSide);
           disposePreparedCapture(prepared);
         } catch (error) {
@@ -4749,7 +4829,9 @@ async function finishDocumentSession() {
       : 1;
     await Promise.all(Array.from({ length: concurrency }, () => uploadNext()));
     if (uploadFailure) throw uploadFailure;
+    setFinishTransferProgress(95);
     await confirmCompletedSession();
+    setFinishTransferProgress(100);
     completeSession();
   } catch (error) {
     if (sessionClosed) return;
@@ -4771,6 +4853,8 @@ async function finishDocumentSession() {
         : 'Die Übertragung konnte nicht abgeschlossen werden.';
   } finally {
     busy = false;
+    elements.finishTransferProgress.hidden = true;
+    elements.finishTransferProgress.classList.remove('is-active');
     if (!sessionClosed) {
       elements.finishSession.textContent = pendingConfirm
         ? 'Abschluss erneut versuchen'

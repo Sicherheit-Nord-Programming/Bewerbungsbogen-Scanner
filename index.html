@@ -22,19 +22,22 @@
     <link rel="icon" type="image/png" href="./sicherheit-nord-logo.png" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src blob:; connect-src 'self' https://script.google.com https://*.googleusercontent.com; base-uri 'none'; form-action 'none'; object-src 'none'"
+      content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src blob:; connect-src 'self' https://script.google.com https://*.googleusercontent.com https://www.googleapis.com; base-uri 'none'; form-action 'none'; object-src 'none'"
     />
     <title>Sicherheit Nord</title>
     <!-- scanner.js compares this with its own version (stale-cache guard). -->
     <meta
-      id="page-version-20261203-final-upload-v44"
+      id="page-version-20261203-final-upload-v45"
       name="sn-scanner-version"
-      content="20261203-final-upload-v44"
+      content="20261203-final-upload-v45"
     />
     <script src="./legacy-redirect.js?v=20261010-tax-id-start-v16"></script>
-    <script src="./bootstrap-hash.js?v=20261203-final-upload-v44"></script>
-    <link rel="stylesheet" href="./styles.css?v=20261203-final-upload-v44" />
-    <script type="module" src="./scanner.js?v=20261203-final-upload-v44"></script>
+    <script src="./bootstrap-hash.js?v=20261203-final-upload-v45"></script>
+    <link rel="stylesheet" href="./styles.css?v=20261203-final-upload-v45" />
+    <script
+      type="module"
+      src="./scanner.js?v=20261203-final-upload-v45"
+    ></script>
   </head>
   <body>
     <main id="app" class="app" aria-busy="true">
@@ -290,6 +293,23 @@
             <button id="finish-session" class="primary" type="button" disabled>
               Fertig
             </button>
+            <div
+              id="finish-transfer-progress"
+              class="finish-transfer-progress"
+              hidden
+            >
+              <div
+                id="finish-transfer-track"
+                class="finish-transfer-track"
+                role="progressbar"
+                aria-label="Dokumente werden übertragen"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow="0"
+              >
+                <span id="finish-transfer-fill"></span>
+              </div>
+            </div>
           </div>
           <nav class="wizard-navigation" aria-label="Dokumentschritte">
             <div class="wizard-next-actions">
