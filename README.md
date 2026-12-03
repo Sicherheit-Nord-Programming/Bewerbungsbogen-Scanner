@@ -103,10 +103,11 @@ Test von vorn.
 
 Im aktuellen Bewerbungsbogen-Dokumentassistenten öffnet **Foto aufnehmen** die
 Handykamera: für Dokumente die Rückkamera, für das Passbild die Frontkamera.
-Die unveränderte Originalaufnahme erscheint sofort in der Vorschau. Erst nach
-dem Häkchen und **Aufnahme verwenden** wird das vollständige Foto für die
-Übertragung als JPEG skaliert und bei Bedarf mit einem Rand versehen; ein
-Zuschnitt oder eine Farbkorrektur findet dabei nicht statt. **Datei hochladen**
+Die unveränderte Originalaufnahme erscheint sofort in der Vorschau. Während
+der Prüfung wird lokal eine skalierte JPEG-Kopie für den Upload vorbereitet.
+Die Übertragung startet erst nach dem Häkchen und **Aufnahme verwenden**.
+Bei Bedarf erhält die Upload-Kopie einen Rand; ein Zuschnitt oder eine
+Farbkorrektur findet nicht statt. **Datei hochladen**
 öffnet die Dateiauswahl. Der ältere Live-Scanner verwendet weiterhin den
 folgenden Ablauf.
 

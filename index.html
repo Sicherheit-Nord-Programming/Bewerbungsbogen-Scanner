@@ -27,14 +27,14 @@
     <title>Sicherheit Nord</title>
     <!-- scanner.js compares this with its own version (stale-cache guard). -->
     <meta
-      id="page-version-20261202-review-center-v40"
+      id="page-version-20261203-fast-transfer-v41"
       name="sn-scanner-version"
-      content="20261202-review-center-v40"
+      content="20261203-fast-transfer-v41"
     />
     <script src="./legacy-redirect.js?v=20261010-tax-id-start-v16"></script>
-    <script src="./bootstrap-hash.js?v=20261202-review-center-v40"></script>
-    <link rel="stylesheet" href="./styles.css?v=20261202-review-center-v40" />
-    <script type="module" src="./scanner.js?v=20261202-review-center-v40"></script>
+    <script src="./bootstrap-hash.js?v=20261203-fast-transfer-v41"></script>
+    <link rel="stylesheet" href="./styles.css?v=20261203-fast-transfer-v41" />
+    <script type="module" src="./scanner.js?v=20261203-fast-transfer-v41"></script>
   </head>
   <body>
     <main id="app" class="app" aria-busy="true">
@@ -346,30 +346,34 @@
                 id="identity-front-zoom"
                 class="identity-preview-zoom"
                 type="button"
-                aria-label="Vorderseite groß ansehen"
+                aria-label="Ausweisbild 1 groß ansehen"
                 hidden
               >
                 <img id="identity-front-image" alt="" />
               </button>
-              <span id="identity-front-placeholder" class="identity-placeholder"
-                >Vorderseite fehlt noch</span
+              <span
+                id="identity-front-placeholder"
+                class="identity-placeholder"
+                aria-hidden="true"
+                >Noch kein Foto</span
               >
-              <figcaption id="identity-front-caption">Vorderseite</figcaption>
             </figure>
             <figure id="identity-back-figure" class="identity-preview">
               <button
                 id="identity-back-zoom"
                 class="identity-preview-zoom"
                 type="button"
-                aria-label="Rückseite groß ansehen"
+                aria-label="Ausweisbild 2 groß ansehen"
                 hidden
               >
                 <img id="identity-back-image" alt="" />
               </button>
-              <span id="identity-back-placeholder" class="identity-placeholder"
-                >Rückseite fehlt noch</span
+              <span
+                id="identity-back-placeholder"
+                class="identity-placeholder"
+                aria-hidden="true"
+                >Noch kein Foto</span
               >
-              <figcaption>Rückseite</figcaption>
             </figure>
           </div>
 

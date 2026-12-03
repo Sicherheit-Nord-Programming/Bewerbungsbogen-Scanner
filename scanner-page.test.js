@@ -135,14 +135,17 @@ test('document wizard keeps capture and file inputs distinct and uses local PDF 
   )?.[0];
   assert.ok(cardClick);
   assert.match(cardClick, /showCompletedDocumentPreview\(current\)/);
+  assert.match(cardClick, /hasCompletedDocumentPreview\(current\)/);
   assert.doesNotMatch(
     cardClick,
     /chooseWizardCamera|startDocument|openDocument|\.click\(\)/,
   );
   assert.match(
     script,
-    /card\.disabled =\s+locked \|\|\s+!definition \|\|\s+alreadyAvailableDocumentIds\.has\(definition\.id\) \|\|\s+documentScanStatus\(definition, completedSlots\) !== 'complete';/,
+    /card\.classList\.toggle\('has-uploaded-photo', transferred\);[\s\S]*?card\.disabled =\s+locked \|\|\s+alreadyAvailableDocumentIds\.has\(definition\.id\) \|\|\s+!previewable;/,
   );
+  assert.doesNotMatch(html, /<figcaption/);
+  assert.doesNotMatch(script, /function documentSlotLabel\(/);
   // The adaptive scanner accepts the rectangular item directly. There are
   // no card/document or back/additional-document choice buttons anymore.
   assert.doesNotMatch(html, /wizard-choice|Nachweis auswählen/);
@@ -193,7 +196,9 @@ test('document wizard keeps capture and file inputs distinct and uses local PDF 
   assert.doesNotMatch(html, /<script[^>]+src="https:/);
   assert.match(script, /const UPLOAD_CONCURRENCY = 8;/);
   assert.match(script, /void preloadPhoneFileRenderer\(\)\.catch/);
-  assert.match(script, /ui\.status\(''\)/);
+  assert.match(script, /ui\.status\(statusText\)/);
+  assert.match(script, /Foto wird übertragen …/);
+  assert.doesNotMatch(script, /ui\.status\(''\)/);
   assert.doesNotMatch(
     script,
     /Datei wird auf diesem Handy vorbereitet|Bei Bedarf können Sie|Wird vorbereitet|Wird hochgeladen|Wird bestätigt|Bereits übertragen/,
@@ -492,16 +497,20 @@ export async function renderPhoneFile() { throw new Error('not used'); }
       `from ${JSON.stringify(documentScannerControllerUrl)};`,
     )
     .replace(
-      'const preparedPhoto = await prepareWizardCameraPhoto(',
-      'const preparedPhoto = await globalThis.__scannerTestPrepareWizardCameraPhoto(',
+      '? prepareWizardCameraPhoto(file, current, targetSlot)',
+      '? globalThis.__scannerTestPrepareWizardCameraPhoto(file, current, targetSlot)',
+    )
+    .replace(
+      'prepared: await prepareWizardCameraPhoto(',
+      'prepared: await globalThis.__scannerTestPrepareWizardCameraPhoto(',
     )
     .replace(
       'retryPayload = await prepareCapturePayload({',
       'retryPayload = await globalThis.__scannerTestPrepareCapturePayload({',
     )
     .replace(
-      '    await transferPreparedPayload(retryPayload);',
-      '    await globalThis.__scannerTestTransferPreparedPayload(retryPayload);',
+      '    await transferPreparedPayload(retryPayload, undefined, transferStatus);',
+      '    await globalThis.__scannerTestTransferPreparedPayload(retryPayload, undefined, transferStatus);',
     )
     .replace(
       '        : await detectDocumentInStill(',
@@ -752,9 +761,6 @@ export function cameraTargetSlotForTest(documentId) {
   const definition = availableDocuments().find(({ id }) => id === documentId);
   return definition ? cameraTargetSlot(definition) : null;
 }
-export function documentSlotLabelForTest(slot) {
-  return documentSlotLabel(slot);
-}
 export function claimedSlotsAcceptedForTest(slots) {
   return claimedSlotsBelongToSession(slots);
 }
@@ -971,8 +977,8 @@ export {
   );
   assert.match(
     instrumentedSource,
-    /const preparedPhoto = await globalThis\.__scannerTestPrepareWizardCameraPhoto\(/,
-    'native photo preparation must run only after review consent',
+    /\? globalThis\.__scannerTestPrepareWizardCameraPhoto\(file, current, targetSlot\)/,
+    'native photo preparation must be warmed during review',
   );
   assert.match(
     instrumentedSource,
@@ -1227,10 +1233,12 @@ export {
     const nativePhotoCalls = [];
     const nativePhotoBytes = [];
     let nativePhotoPreparedSlot = null;
+    let nativePhotoHold = null;
     defineGlobal('__scannerTestPrepareWizardCameraPhoto', async (file, current, targetSlot) => {
       nativePhotoCalls.push({ file, documentId: current.id, targetSlot });
       const bytes = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]);
       nativePhotoBytes.push(bytes);
+      if (nativePhotoHold) await nativePhotoHold;
       return {
         quality: { accepted: true, status: 'accepted-for-review' },
         bytes,
@@ -1243,13 +1251,24 @@ export {
       };
     });
     const preparedCaptureCalls = [];
+    let failNextCapturePreparation = false;
     defineGlobal('__scannerTestPrepareCapturePayload', async (options) => {
-      preparedCaptureCalls.push(options);
+      preparedCaptureCalls.push({
+        ...options,
+        jpegBytes: options.jpegBytes?.slice(),
+      });
+      if (failNextCapturePreparation) {
+        failNextCapturePreparation = false;
+        options.jpegBytes.fill(0);
+        throw new Error('Vorbereitung unterbrochen');
+      }
       return { side: options.side, chunks: ['photo-chunk'] };
     });
     const transferredPayloads = [];
+    const transferStatuses = [];
     defineGlobal('__scannerTestTransferPreparedPayload', async (payload) => {
       transferredPayloads.push(payload);
+      transferStatuses.push(element('review-status').textContent);
     });
     defineGlobal('__scannerTestProduceCapture', () => {
       captureProcessingCalls += 1;
@@ -1676,22 +1695,6 @@ export {
       'identity-document-000005',
     );
     assert.equal(scanner.wizardChoiceState().instruction, '');
-    assert.deepEqual(
-      [
-        'identity-document-000001',
-        'identity-document-000002',
-        'identity-document-000003',
-        'identity-document-000004',
-        'identity-document-000005',
-      ].map((slot) => scanner.documentSlotLabelForTest(slot)),
-      [
-        'Vorderseite oder Datenseite',
-        'Rückseite',
-        'Zusätzliches Ausweisdokument 1',
-        'Zusätzliches Ausweisdokument 1 (Rückseite)',
-        'Zusätzliches Ausweisdokument 2',
-      ],
-    );
     // Leaving and returning does not insert a choice or alter the next page.
     scanner.prepareHiringWizardTest(10, 0, ['identity-document-000001']);
     assert.deepEqual(scanner.wizardChoiceState(), identityTarget());
@@ -2706,6 +2709,7 @@ export {
       { type: 'image/jpeg' },
     );
     const cameraInput = element('wizard-camera-input');
+    nativePhotoPreparedSlot = 'bank-proof';
     cameraInput.files = [bankPhoto];
     cameraInput.value = 'bankkarte.jpg';
     cameraInput.dispatchEvent({ type: 'change' });
@@ -2730,13 +2734,13 @@ export {
       originalPhotoStyle: true,
     });
     await scanner.useCapture();
-    assert.equal(nativePhotoCalls.length, 0, 'without consent the photo stays untouched');
+    assert.equal(nativePhotoCalls.length, 1, 'review warms the local upload copy');
+    assert.equal(preparedCaptureCalls.length, 0, 'without consent no relay payload exists');
     assert.equal(transferredPayloads.length, 0);
     const bankDefinition = scanner.currentWizardDocumentForTest();
     element('consent').checked = true;
     scanner.updateReviewControls();
     assert.equal(scanner.reviewControlsState().confirmDisabled, false);
-    nativePhotoPreparedSlot = 'bank-proof';
     await scanner.useCapture();
     assert.equal(nativePhotoCalls.length, 1);
     assert.deepEqual(nativePhotoCalls[0], {
@@ -2748,7 +2752,59 @@ export {
     assert.equal(preparedCaptureCalls[0].side, 'bank-proof');
     assert.deepEqual(Array.from(preparedCaptureCalls[0].jpegBytes), [0xff, 0xd8, 0xff, 0xd9]);
     assert.equal(transferredPayloads.length, 1);
+
+    // A failed relay-payload preparation wipes its input. Retrying must
+    // prepare fresh photo bytes instead of reusing the wiped prewarm buffer.
+    scanner.prepareHiringWizardTest(10, 3);
+    const callsBeforeFailedPreparation = nativePhotoCalls.length;
+    cameraInput.files = [bankPhoto];
+    cameraInput.value = 'bankkarte.jpg';
+    cameraInput.dispatchEvent({ type: 'change' });
+    assert.equal(
+      await waitUntil(
+        () => nativePhotoCalls.length === callsBeforeFailedPreparation + 1,
+      ),
+      true,
+    );
+    element('consent').checked = true;
+    scanner.updateReviewControls();
+    failNextCapturePreparation = true;
+    const transfersBeforeRetry = transferredPayloads.length;
+    await scanner.useCapture();
+    assert.equal(scanner.reviewControlsState().reviewHidden, false);
+    assert.equal(transferredPayloads.length, transfersBeforeRetry);
+    const callsBeforeRetry = nativePhotoCalls.length;
+    await scanner.useCapture();
+    assert.equal(nativePhotoCalls.length, callsBeforeRetry + 1);
+    assert.equal(transferredPayloads.length, transfersBeforeRetry + 1);
+    assert.equal(transferStatuses.at(-1), 'Foto wird übertragen …');
     assert.equal(transferredPayloads[0].side, 'bank-proof');
+    assert.equal(transferStatuses[0], 'Foto wird übertragen …');
+
+    // A discarded photo must wipe its locally prepared upload copy even if
+    // the preparation was still running when the applicant tapped retake.
+    scanner.prepareHiringWizardTest(10, 3);
+    let releaseNativePhoto;
+    nativePhotoHold = new Promise((resolve) => {
+      releaseNativePhoto = resolve;
+    });
+    const callsBeforeRetake = nativePhotoCalls.length;
+    cameraInput.files = [bankPhoto];
+    cameraInput.value = 'bankkarte.jpg';
+    cameraInput.dispatchEvent({ type: 'change' });
+    assert.equal(
+      await waitUntil(() => nativePhotoCalls.length === callsBeforeRetake + 1),
+      true,
+    );
+    const discardedBytes = nativePhotoBytes.at(-1);
+    scanner.repeatCapture();
+    releaseNativePhoto();
+    nativePhotoHold = null;
+    assert.equal(
+      await waitUntil(() => discardedBytes.every((byte) => byte === 0)),
+      true,
+    );
+    assert.equal(transferredPayloads.length, transfersBeforeRetry + 1);
 
     // Controlled detection may route a tall bank document to bank-proof.
     // The relay JPEG keeps the entire camera frame in both routing cases.
@@ -2780,7 +2836,8 @@ export {
           },
           putImageData() { operations.push('putImageData'); },
         }),
-        toBlob(callback) {
+        toBlob(callback, type, quality) {
+          operations.push({ encode: { type, quality } });
           callback(new Blob([Uint8Array.from([0xff, 0xd8, 0xff, 0xd9])], {
             type: 'image/jpeg',
           }));
@@ -2808,6 +2865,9 @@ export {
     assert.equal(routedBankPhoto.sourceWidth, 1600);
     assert.equal(routedBankPhoto.sourceHeight, 1200);
     assert.equal(photoCanvases.length, 1);
+    assert.deepEqual(photoCanvases[0].operations.find((op) => op.encode)?.encode, {
+      type: 'image/jpeg', quality: 0.88,
+    });
     assert.deepEqual(photoCanvases[0].operations.find((op) => op.draw)?.draw.slice(1, 5), [0, 0, 1600, 1200]);
     assert.ok(!photoCanvases[0].operations.some((op) => typeof op === 'string' && /clip|transform|getImageData|putImageData/.test(op)));
     routedBankPhoto.bytes.fill(0);
@@ -2841,7 +2901,7 @@ export {
     assert.strictEqual(scanner.reviewControlsState().previewBlob, passbild);
     assert.equal(scanner.reviewControlsState().processingHidden, true);
     assert.equal(scanner.reviewControlsState().confirmDisabled, true);
-    assert.equal(nativePhotoCalls.length, 1);
+    assert.equal(nativePhotoCalls.length, 4);
 
     // The preview-only test session exercises the real review controls while
     // keeping captured documents entirely on this phone.
@@ -2875,7 +2935,9 @@ export {
     const payloadsBeforeConsent = preparedCaptureCalls.length;
     const transfersBeforeConsent = transferredPayloads.length;
     await scanner.useCapture();
-    assert.equal(nativePhotoCalls.length, preparationsBeforeConsent);
+    assert.equal(nativePhotoCalls.length, preparationsBeforeConsent + 1);
+    assert.equal(preparedCaptureCalls.length, payloadsBeforeConsent);
+    assert.equal(transferredPayloads.length, transfersBeforeConsent);
     assert.equal(unexpectedNetworkCalls, 0);
 
     element('consent').checked = true;
@@ -3003,7 +3065,6 @@ export function identityTestState() {
     fatalHidden: elements.fatal.hidden,
     previewsHidden: elements.identityPreviews.hidden,
     frontImageHidden: elements.identityFrontZoom.hidden,
-    frontCaption: elements.identityFrontCaption.textContent,
     backFigureHidden: elements.identityBackFigure.hidden,
     backImageHidden: elements.identityBackZoom.hidden,
     zoomHintHidden: elements.identityZoomHint.hidden,
@@ -3233,7 +3294,6 @@ export function identityTestState() {
     await scanner.useIdentityWithoutBack();
     view = scanner.identityTestState();
     assert.equal(view.backFigureHidden, true);
-    assert.equal(view.frontCaption, 'Datenseite');
     assert.equal(view.noBackHidden, true);
     assert.equal(view.finishHidden, false);
 

@@ -212,6 +212,21 @@ button {
   border-color: #a6cfd1;
 }
 
+/* A check inside the document title card marks at least one uploaded photo. */
+.document-card.has-uploaded-photo::after {
+  content: '';
+  width: 9px;
+  height: 15px;
+  margin: -4px 5px 0 0;
+  border: solid var(--brand-green);
+  border-width: 0 3px 3px 0;
+  transform: rotate(45deg);
+}
+
+.document-card.has-uploaded-photo:disabled {
+  opacity: 1;
+}
+
 .document-card:focus-visible,
 .camera-action:focus-visible,
 .primary:focus-visible,
@@ -316,7 +331,6 @@ button {
   display: block;
   width: 100%;
   aspect-ratio: 85.6 / 53.98;
-  margin-bottom: 10px;
   border-radius: 10px;
   object-fit: contain;
   background: #111820;
@@ -1371,15 +1385,8 @@ button {
   border: 2px dashed #cad6dd;
   border-radius: 10px;
   color: #617183;
+  font-size: 0.9rem;
   font-weight: 700;
-  text-align: center;
-}
-
-.identity-preview figcaption {
-  margin-top: 8px;
-  color: #45576b;
-  font-size: 0.85rem;
-  font-weight: 750;
   text-align: center;
 }
 
