@@ -238,6 +238,178 @@ export async function callRelayWithOneRetry(
   }
 }
 
+function checkedDriveUploadUrl(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new RelayError(
+      'Die Upload-Adresse ist ungültig.',
+      false,
+      'invalid-response',
+    );
+  }
+  if (
+    url.protocol !== 'https:' ||
+    url.hostname !== 'www.googleapis.com' ||
+    url.pathname !== '/upload/drive/v3/files' ||
+    url.searchParams.get('uploadType') !== 'resumable' ||
+    !url.searchParams.get('upload_id') ||
+    url.username ||
+    url.password ||
+    url.hash
+  ) {
+    throw new RelayError(
+      'Die Upload-Adresse ist ungültig.',
+      false,
+      'invalid-response',
+    );
+  }
+  return url.href;
+}
+
+function uploadedOffset(response, totalBytes) {
+  const range = response.headers.get('Range');
+  if (!range) return 0;
+  const match = /^bytes=0-(\d+)$/.exec(range);
+  const lastByte = match ? Number(match[1]) : NaN;
+  if (!Number.isSafeInteger(lastByte) || lastByte >= totalBytes) {
+    throw new RelayError(
+      'Der Upload-Status ist ungültig.',
+      false,
+      'invalid-response',
+    );
+  }
+  return lastByte + 1;
+}
+
+async function driveUploadRequest(
+  uploadUrl,
+  headers,
+  body,
+  { fetchImpl, timeoutMs },
+) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchImpl(uploadUrl, {
+      method: 'PUT',
+      mode: 'cors',
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      headers,
+      ...(body === null ? {} : { body }),
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/** Upload raw capture bytes directly to a private Drive resumable session. */
+export async function uploadResumablePayload(
+  uploadUrl,
+  bytes,
+  {
+    fetchImpl = globalThis.fetch,
+    timeoutMs = 180_000,
+    maxAttempts = 4,
+    shouldContinue = () => true,
+  } = {},
+) {
+  const safeUrl = checkedDriveUploadUrl(uploadUrl);
+  if (!(bytes instanceof Uint8Array) || bytes.length < 1) {
+    throw new TypeError('Die Aufnahme ist unvollständig.');
+  }
+  if (
+    !Number.isSafeInteger(maxAttempts) ||
+    maxAttempts < 1 ||
+    maxAttempts > 8
+  ) {
+    throw new TypeError('Die Zahl der Upload-Versuche ist ungültig.');
+  }
+  let offset = 0;
+  for (
+    let attempt = 0;
+    attempt < maxAttempts && shouldContinue();
+    attempt += 1
+  ) {
+    try {
+      const response = await driveUploadRequest(
+        safeUrl,
+        {
+          'Content-Type': 'application/octet-stream',
+          ...(offset > 0
+            ? {
+                'Content-Range': `bytes ${offset}-${bytes.length - 1}/${bytes.length}`,
+              }
+            : {}),
+        },
+        bytes.subarray(offset),
+        { fetchImpl, timeoutMs },
+      );
+      if (response.ok) return;
+      if (response.status === 308) {
+        offset = uploadedOffset(response, bytes.length);
+        continue;
+      }
+      if (response.status === 404 || response.status === 410) {
+        throw new RelayError(
+          'Die Upload-Sitzung ist abgelaufen. Bitte erneut versuchen.',
+          true,
+          'upload-session-expired',
+        );
+      }
+      if (response.status < 500 && response.status !== 429) {
+        throw new RelayError(
+          'Die Aufnahme konnte nicht hochgeladen werden.',
+          false,
+          `upload-http-${response.status}`,
+        );
+      }
+    } catch (error) {
+      if (error instanceof RelayError) throw error;
+    }
+    if (!shouldContinue()) break;
+    try {
+      const status = await driveUploadRequest(
+        safeUrl,
+        { 'Content-Range': `bytes */${bytes.length}` },
+        null,
+        { fetchImpl, timeoutMs },
+      );
+      if (status.ok) return;
+      if (status.status === 308) {
+        offset = uploadedOffset(status, bytes.length);
+        continue;
+      }
+      if (status.status === 404 || status.status === 410) {
+        throw new RelayError(
+          'Die Upload-Sitzung ist abgelaufen. Bitte erneut versuchen.',
+          true,
+          'upload-session-expired',
+        );
+      }
+      if (status.status < 500 && status.status !== 429) {
+        throw new RelayError(
+          'Der Upload-Status ist ungültig.',
+          false,
+          `upload-http-${status.status}`,
+        );
+      }
+    } catch (error) {
+      if (error instanceof RelayError) throw error;
+    }
+  }
+  throw new RelayError(
+    'Die Verbindung wurde unterbrochen. Bitte bei „Fertig“ erneut versuchen.',
+    true,
+    'upload-interrupted',
+  );
+}
+
 export async function uploadChunksConcurrently(
   chunks,
   uploadChunk,
@@ -606,6 +778,22 @@ function chunkCapturePayload(payload) {
   return chunks;
 }
 
+export function ensureCaptureChunks(prepared) {
+  if (!prepared?.chunks) {
+    const bytes = prepared?.payload ?? prepared?.ciphertext;
+    if (!(bytes instanceof Uint8Array) || bytes.length < 1) {
+      throw new TypeError('Die Aufnahme ist unvollständig.');
+    }
+    prepared.chunks = chunkCapturePayload(bytes);
+  }
+  return prepared.chunks;
+}
+
+export function releaseCaptureChunks(prepared) {
+  prepared?.chunks?.fill('');
+  if (prepared) prepared.chunks = null;
+}
+
 /**
  * Prepares the current clear-text relay format. The historical manifest field
  * names and the 12-byte marker are retained so this remains compatible with
@@ -622,6 +810,7 @@ export async function preparePlainCapture({
   height,
   capturedAt = new Date().toISOString(),
   cryptoApi = globalThis.crypto,
+  includeChunks = true,
 }) {
   const { container, header } = createCaptureContainer({
     sessionId,
@@ -643,7 +832,7 @@ export async function preparePlainCapture({
     digest = new Uint8Array(
       await cryptoApi.subtle.digest('SHA-256', container),
     );
-    const chunks = chunkCapturePayload(container);
+    const chunks = includeChunks ? chunkCapturePayload(container) : null;
     return {
       side,
       payload: container,
@@ -652,7 +841,9 @@ export async function preparePlainCapture({
         sessionId,
         phoneSession,
         side,
-        totalChunks: chunks.length,
+        totalChunks: Math.ceil(
+          (Math.ceil(container.length / 3) * 4) / CHUNK_CHARACTERS,
+        ),
         sizeBytes: container.length,
         // Kept for compatibility with the deployed relay contract. This is a
         // hash of the clear-text container, not encrypted bytes.
@@ -684,6 +875,7 @@ export async function prepareEncryptedCapture({
   capturedAt = new Date().toISOString(),
   cryptoApi = globalThis.crypto,
   fixedIv,
+  includeChunks = true,
 }) {
   const { container: plain, header } = createCaptureContainer({
     sessionId,
@@ -728,7 +920,7 @@ export async function prepareEncryptedCapture({
     digest = new Uint8Array(
       await cryptoApi.subtle.digest('SHA-256', ciphertext),
     );
-    const chunks = chunkCapturePayload(ciphertext);
+    const chunks = includeChunks ? chunkCapturePayload(ciphertext) : null;
     return {
       side,
       ciphertext,
@@ -737,7 +929,9 @@ export async function prepareEncryptedCapture({
         sessionId,
         phoneSession,
         side,
-        totalChunks: chunks.length,
+        totalChunks: Math.ceil(
+          (Math.ceil(ciphertext.length / 3) * 4) / CHUNK_CHARACTERS,
+        ),
         sizeBytes: ciphertext.length,
         ciphertextSha256: hex(digest),
         ivBase64url: bytesToBase64url(iv),
@@ -758,7 +952,7 @@ export function disposePreparedCapture(prepared) {
   if (!prepared) return;
   prepared.payload?.fill(0);
   prepared.ciphertext?.fill(0);
-  prepared.chunks?.fill('');
+  releaseCaptureChunks(prepared);
   if (prepared.manifest) {
     prepared.manifest.phoneSession = '';
     prepared.manifest.ciphertextSha256 = '';

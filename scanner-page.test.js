@@ -127,7 +127,7 @@ test('document wizard keeps capture and file inputs distinct and uses local PDF 
   }
   // The document card only names the document: no status pill below the
   // title, and tapping it never starts a capture. Only "Foto aufnehmen"
-  // opens the native camera; a transferred document can still be viewed.
+  // opens the native camera; a locally saved document can still be viewed.
   assert.doesNotMatch(html, /data-status|document-status/);
   assert.doesNotMatch(script, /\[data-status\]|definition\.description/);
   const cardClick = script.match(
@@ -142,7 +142,7 @@ test('document wizard keeps capture and file inputs distinct and uses local PDF 
   );
   assert.match(
     script,
-    /card\.classList\.toggle\('has-uploaded-photo', transferred\);[\s\S]*?card\.disabled =\s+locked \|\|\s+alreadyAvailableDocumentIds\.has\(definition\.id\) \|\|\s+!previewable;/,
+    /card\.classList\.toggle\('has-uploaded-photo', captured\);[\s\S]*?card\.disabled =\s+locked \|\|\s+alreadyAvailableDocumentIds\.has\(definition\.id\) \|\|\s+!previewable;/,
   );
   assert.doesNotMatch(html, /<figcaption/);
   assert.doesNotMatch(script, /function documentSlotLabel\(/);
@@ -195,7 +195,10 @@ test('document wizard keeps capture and file inputs distinct and uses local PDF 
   assert.match(html, /default-src 'none'/);
   assert.doesNotMatch(html, /<script[^>]+src="https:/);
   assert.match(script, /const UPLOAD_CONCURRENCY = 8;/);
-  assert.match(script, /batchUploadSupported = claimed\.supportsBatchUpload === true;/);
+  assert.match(
+    script,
+    /batchUploadSupported = claimed\.supportsBatchUpload === true;/,
+  );
   assert.match(
     script,
     /batchUploadSupported = await uploadChunksWithBatchFallback\(/,
@@ -382,7 +385,10 @@ test('secure bootstrap fragment and TTL-bound resume capsule survive only the ac
   };
 
   const canonical = createWindow();
-  runInNewContext(bootstrapScript, { window: canonical.window, URLSearchParams });
+  runInNewContext(bootstrapScript, {
+    window: canonical.window,
+    URLSearchParams,
+  });
   assert.equal(
     canonical.window.__SN_SCANNER_BOOTSTRAP_HASH__,
     '#vG0123456789ABCDEFGHIJ',
@@ -410,7 +416,10 @@ test('secure bootstrap fragment and TTL-bound resume capsule survive only the ac
   assert.equal('bytes' in serialized, false);
 
   const reloaded = createWindow({ hash: '' });
-  runInNewContext(bootstrapScript, { window: reloaded.window, URLSearchParams });
+  runInNewContext(bootstrapScript, {
+    window: reloaded.window,
+    URLSearchParams,
+  });
   assert.equal(
     reloaded.window.__SN_SCANNER_BOOTSTRAP_HASH__,
     resume.bootstrapHash,
@@ -436,8 +445,14 @@ test('secure bootstrap fragment and TTL-bound resume capsule survive only the ac
   );
 
   const liveDemoQuery = createWindow({ hash: '', search: '?demo=1' });
-  runInNewContext(bootstrapScript, { window: liveDemoQuery.window, URLSearchParams });
-  assert.equal(liveDemoQuery.window.__SN_SCANNER_BOOTSTRAP_HASH__, resume.bootstrapHash);
+  runInNewContext(bootstrapScript, {
+    window: liveDemoQuery.window,
+    URLSearchParams,
+  });
+  assert.equal(
+    liveDemoQuery.window.__SN_SCANNER_BOOTSTRAP_HASH__,
+    resume.bootstrapHash,
+  );
 
   serialized.expiresAt = Date.now() - 1;
   stored.set('sn-id-scanner.resume.v1', JSON.stringify(serialized));
@@ -520,12 +535,20 @@ export async function renderPhoneFile() { throw new Error('not used'); }
       'prepared: await globalThis.__scannerTestPrepareWizardCameraPhoto(',
     )
     .replace(
-      'retryPayload = await prepareCapturePayload({',
-      'retryPayload = await globalThis.__scannerTestPrepareCapturePayload({',
+      '    return preparePlainCapture(captureOptions);',
+      '    return globalThis.__scannerTestPrepareCapturePayload(captureOptions);',
+    )
+    .replace(
+      '  return prepareEncryptedCapture({ key: encryptionKey, ...captureOptions });',
+      '  return globalThis.__scannerTestPrepareCapturePayload({ key: encryptionKey, ...captureOptions });',
     )
     .replace(
       '    await transferPreparedPayload(retryPayload, undefined, transferStatus);',
       '    await globalThis.__scannerTestTransferPreparedPayload(retryPayload, undefined, transferStatus);',
+    )
+    .replace(
+      /await transferPreparedPayload(?=\(\s*prepared,\s*\{)/g,
+      'await globalThis.__scannerTestTransferPreparedPayload',
     )
     .replace(
       '        : await detectDocumentInStill(',
@@ -565,6 +588,7 @@ export {
   startStandalonePreview,
   updateReviewControls,
   useCapture,
+  transferPreparedPayload,
   finishDocumentSession,
   capturePhoto,
   handlePageHide,
@@ -631,6 +655,7 @@ export function prepareDashboardLifecycleTest() {
   busy = false;
   selectionLocked = false;
   selectedDocumentIds.clear();
+  clearQueuedDocumentCaptures();
   completedSlots.clear();
   deferredDocumentIds.clear();
   alreadyAvailableDocumentIds.clear();
@@ -673,6 +698,7 @@ export function prepareIdentityOnlyDashboardTest(slots = []) {
   selectionLocked = false;
   wizardIndex = 0;
   selectedDocumentIds.clear();
+  clearQueuedDocumentCaptures();
   completedSlots.clear();
   deferredDocumentIds.clear();
   alreadyAvailableDocumentIds.clear();
@@ -689,10 +715,12 @@ export function prepareHiringWizardTest(version, index, slots = []) {
   sessionClaimed = true;
   sessionClosed = false;
   pendingConfirm = false;
+  resumableUploadSupported = false;
   busy = false;
   selectionLocked = false;
   wizardIndex = index;
   selectedDocumentIds.clear();
+  clearQueuedDocumentCaptures();
   completedSlots.clear();
   deferredDocumentIds.clear();
   alreadyAvailableDocumentIds.clear();
@@ -730,6 +758,26 @@ export function finishChromeState() {
 }
 export function completedPreviewCountForTest() {
   return completedCapturePreviews.size;
+}
+export function queuedDocumentCaptureStateForTest() {
+  return [...queuedDocumentCaptures].map(([slot, prepared]) => ({
+    slot,
+    chunks: prepared.chunks?.slice() ?? null,
+    bytes: Array.from(prepared.payload ?? prepared.ciphertext ?? []),
+  }));
+}
+export function setResumableUploadSupportedForTest(value) {
+  resumableUploadSupported = Boolean(value);
+}
+export function prepareResumableTransferTest() {
+  protocolVersion = '2';
+  captureMode = 'documents-v2';
+  endpoint = 'https://script.google.com/macros/s/test/exec';
+  sessionId = 'test-session';
+  phoneSession = 'test-phone-session';
+  sessionClaimed = true;
+  sessionClosed = false;
+  resumableUploadSupported = true;
 }
 export function hiringWizardControlsState() {
   return {
@@ -850,6 +898,7 @@ export function preparePendingConfirmDashboardTest() {
   pendingConfirm = true;
   selectionLocked = false;
   selectedDocumentIds.clear();
+  clearQueuedDocumentCaptures();
   completedSlots.clear();
   deferredDocumentIds.clear();
   completedSlots.add('id-front');
@@ -1241,30 +1290,36 @@ export {
     });
     let nextStillDetection = null;
     const stillDetectionCalls = [];
-    defineGlobal('__scannerTestDetectDocumentInStill', async (decoded, minArea) => {
-      stillDetectionCalls.push({ decoded, minArea });
-      return nextStillDetection;
-    });
+    defineGlobal(
+      '__scannerTestDetectDocumentInStill',
+      async (decoded, minArea) => {
+        stillDetectionCalls.push({ decoded, minArea });
+        return nextStillDetection;
+      },
+    );
     const nativePhotoCalls = [];
     const nativePhotoBytes = [];
     let nativePhotoPreparedSlot = null;
     let nativePhotoHold = null;
-    defineGlobal('__scannerTestPrepareWizardCameraPhoto', async (file, current, targetSlot) => {
-      nativePhotoCalls.push({ file, documentId: current.id, targetSlot });
-      const bytes = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]);
-      nativePhotoBytes.push(bytes);
-      if (nativePhotoHold) await nativePhotoHold;
-      return {
-        quality: { accepted: true, status: 'accepted-for-review' },
-        bytes,
-        slot: nativePhotoPreparedSlot || targetSlot,
-        singleSidedIdentityPage: false,
-        width: 1200,
-        height: 800,
-        sourceWidth: 1600,
-        sourceHeight: 1200,
-      };
-    });
+    defineGlobal(
+      '__scannerTestPrepareWizardCameraPhoto',
+      async (file, current, targetSlot) => {
+        nativePhotoCalls.push({ file, documentId: current.id, targetSlot });
+        const bytes = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]);
+        nativePhotoBytes.push(bytes);
+        if (nativePhotoHold) await nativePhotoHold;
+        return {
+          quality: { accepted: true, status: 'accepted-for-review' },
+          bytes,
+          slot: nativePhotoPreparedSlot || targetSlot,
+          singleSidedIdentityPage: false,
+          width: 1200,
+          height: 800,
+          sourceWidth: 1600,
+          sourceHeight: 1200,
+        };
+      },
+    );
     const preparedCaptureCalls = [];
     let failNextCapturePreparation = false;
     defineGlobal('__scannerTestPrepareCapturePayload', async (options) => {
@@ -1277,13 +1332,37 @@ export {
         options.jpegBytes.fill(0);
         throw new Error('Vorbereitung unterbrochen');
       }
-      return { side: options.side, chunks: ['photo-chunk'] };
+      return {
+        side: options.side,
+        ciphertext: Uint8Array.from([0xaa, 0xbb, 0xcc]),
+        chunks: options.includeChunks === false ? undefined : ['photo-chunk'],
+        manifest: {
+          sessionId: options.sessionId,
+          phoneSession: options.phoneSession,
+          side: options.side,
+          totalChunks: 1,
+          sizeBytes: 3,
+          ciphertextSha256: 'a'.repeat(64),
+          ivBase64url: '0123456789abcdef',
+        },
+      };
     });
     const transferredPayloads = [];
     const transferStatuses = [];
+    let failNextTransferSide = null;
+    let transferHoldSide = null;
+    let transferHold = null;
     defineGlobal('__scannerTestTransferPreparedPayload', async (payload) => {
       transferredPayloads.push(payload);
-      transferStatuses.push(element('review-status').textContent);
+      transferStatuses.push(
+        element('dashboard-status').textContent ||
+          element('review-status').textContent,
+      );
+      if (payload.side === transferHoldSide) await transferHold;
+      if (payload.side === failNextTransferSide) {
+        failNextTransferSide = null;
+        throw new Error('Übertragung unterbrochen');
+      }
     });
     defineGlobal('__scannerTestProduceCapture', () => {
       captureProcessingCalls += 1;
@@ -1304,6 +1383,7 @@ export {
       clearTimeout,
       location: {
         hostname: 'sicherheit-nord-ausweisscan.web.app',
+        origin: 'https://sicherheit-nord-ausweisscan.web.app',
         search: '',
         hash: '',
         pathname: '/',
@@ -1350,6 +1430,106 @@ export {
     scanner = await import(
       `data:text/javascript;base64,${Buffer.from(instrumentedSource).toString('base64')}`
     );
+    scanner.prepareResumableTransferTest();
+    const resumableManifest = {
+      sessionId: 'test-session',
+      phoneSession: 'test-phone-session',
+      side: 'bank-card',
+      totalChunks: 1,
+      sizeBytes: 3,
+      ciphertextSha256: 'a'.repeat(64),
+      ivBase64url: 'test-iv',
+    };
+    const resumablePayload = {
+      side: 'bank-card',
+      ciphertext: Uint8Array.from([0xaa, 0xbb, 0xcc]),
+      manifest: resumableManifest,
+    };
+    const resumableUi = { status() {}, progress() {} };
+    const uploadUrl = (id) =>
+      `https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=${id}`;
+    const relayResponse = (action, status, extra = {}) =>
+      Response.json({ schemaVersion: 1, action, status, ...extra });
+    const expiredSessionActions = [];
+    let directSessionStarts = 0;
+    defineGlobal('fetch', async (url, options) => {
+      if (
+        String(url).startsWith(
+          'https://www.googleapis.com/upload/drive/v3/files?',
+        )
+      ) {
+        expiredSessionActions.push(`put:${directSessionStarts}`);
+        assert.deepEqual(Array.from(options.body), [0xaa, 0xbb, 0xcc]);
+        return new Response(null, {
+          status: directSessionStarts === 1 ? 404 : 200,
+        });
+      }
+      const { action, request } = JSON.parse(options.body);
+      expiredSessionActions.push(action);
+      assert.equal(request.sessionId, resumableManifest.sessionId);
+      assert.equal(request.phoneSession, resumableManifest.phoneSession);
+      if (action === 'start-resumable') {
+        directSessionStarts += 1;
+        assert.equal(request.origin, window.location.origin);
+        return relayResponse(action, 'upload-ready', {
+          uploadUrl: uploadUrl(`session_${directSessionStarts}`),
+        });
+      }
+      assert.ok(['abort-resumable', 'complete-resumable'].includes(action));
+      return relayResponse(
+        action,
+        action === 'abort-resumable' ? 'aborted' : 'finalized',
+      );
+    });
+    await scanner.transferPreparedPayload(resumablePayload, resumableUi);
+    assert.deepEqual(expiredSessionActions, [
+      'start-resumable',
+      'put:1',
+      'abort-resumable',
+      'start-resumable',
+      'put:2',
+      'complete-resumable',
+    ]);
+
+    // The complete response can be lost after the server commits the file.
+    // The relay retries complete, and a later start reports the same slot finalized.
+    const ambiguousCompleteActions = [];
+    let completeCalls = 0;
+    let alreadyFinalized = false;
+    defineGlobal('fetch', async (url, options) => {
+      if (
+        String(url).startsWith(
+          'https://www.googleapis.com/upload/drive/v3/files?',
+        )
+      ) {
+        ambiguousCompleteActions.push('put');
+        return new Response(null, { status: 200 });
+      }
+      const { action } = JSON.parse(options.body);
+      ambiguousCompleteActions.push(action);
+      if (action === 'start-resumable') {
+        return relayResponse(
+          action,
+          alreadyFinalized ? 'finalized' : 'upload-ready',
+          alreadyFinalized ? {} : { uploadUrl: uploadUrl('complete_lost') },
+        );
+      }
+      assert.equal(action, 'complete-resumable');
+      completeCalls += 1;
+      alreadyFinalized = true;
+      if (completeCalls === 1) throw new Error('complete response lost');
+      return relayResponse(action, 'finalized');
+    });
+    await scanner.transferPreparedPayload(resumablePayload, resumableUi);
+    await scanner.transferPreparedPayload(resumablePayload, resumableUi);
+    assert.deepEqual(ambiguousCompleteActions, [
+      'start-resumable',
+      'put',
+      'complete-resumable',
+      'complete-resumable',
+      'start-resumable',
+      'complete-resumable',
+    ]);
     const previewLocation = {
       hostname: 'sicherheit-nord-ausweisscan--scanner-test-a6dnfer6.web.app',
       search: '?demo=1',
@@ -1359,14 +1539,27 @@ export {
     assert.equal(scanner.isStandalonePreviewMode(previewLocation, ''), true);
     for (const location of [
       { ...previewLocation, hostname: 'sicherheit-nord-ausweisscan.web.app' },
-      { ...previewLocation, hostname: 'sicherheit-nord-ausweisscan--scanner-test-a6dnfer6.web.app.evil.test' },
-      { ...previewLocation, hostname: 'sicherheit-nord-ausweisscan--other.web.app' },
+      {
+        ...previewLocation,
+        hostname:
+          'sicherheit-nord-ausweisscan--scanner-test-a6dnfer6.web.app.evil.test',
+      },
+      {
+        ...previewLocation,
+        hostname: 'sicherheit-nord-ausweisscan--other.web.app',
+      },
       { ...previewLocation, search: '' },
       { ...previewLocation, search: '?demo=0' },
     ]) {
       assert.equal(scanner.isStandalonePreviewMode(location, ''), false);
     }
-    assert.equal(scanner.isStandalonePreviewMode(previewLocation, '#vG0123456789ABCDEFGHIJ'), false);
+    assert.equal(
+      scanner.isStandalonePreviewMode(
+        previewLocation,
+        '#vG0123456789ABCDEFGHIJ',
+      ),
+      false,
+    );
     assert.equal(
       scanner.requiresPostCaptureDocumentChecks({
         slot: 'id-front',
@@ -1852,10 +2045,15 @@ export {
     scanner.prepareHiringWizardTest(10, 2, ['health-front']);
     assert.equal(scanner.hiringWizardState().nextText, 'Weiter');
     assert.equal(scanner.hiringWizardState().nextDisabled, false);
-    assert.deepEqual(scanner.confirmableCompletedSlotsState(), ['health-front']);
+    assert.deepEqual(scanner.confirmableCompletedSlotsState(), [
+      'health-front',
+    ]);
 
     scanner.prepareHiringWizardTest(10, 7);
-    assert.equal(scanner.hiringWizardState().currentDocumentId, 'driving-license');
+    assert.equal(
+      scanner.hiringWizardState().currentDocumentId,
+      'driving-license',
+    );
     assert.equal(scanner.hiringWizardState().nextText, 'Später nachreichen');
     scanner.prepareHiringWizardTest(10, 7, ['driving-license-front']);
     assert.equal(scanner.hiringWizardState().nextText, 'Weiter');
@@ -1864,9 +2062,15 @@ export {
       'driving-license-front',
     ]);
     scanner.advanceWizard();
-    assert.equal(scanner.hiringWizardState().currentDocumentId, 'police-certificate');
+    assert.equal(
+      scanner.hiringWizardState().currentDocumentId,
+      'police-certificate',
+    );
     scanner.backWizardForTest();
-    assert.equal(scanner.wizardChoiceState().targetSlot, 'driving-license-back');
+    assert.equal(
+      scanner.wizardChoiceState().targetSlot,
+      'driving-license-back',
+    );
     const finishIndex = scanner.hiringWizardState().availableDocumentIds.length;
     scanner.prepareHiringWizardTest(10, finishIndex, ['driving-license-front']);
     assert.equal(scanner.documentLifecycleState().finishDisabled, false);
@@ -2756,13 +2960,15 @@ export {
     assert.equal(nativePhotoCalls.length, 0);
     assert.equal(preparedCaptureCalls.length, 0);
     assert.equal(transferredPayloads.length, 0);
-    const { originalPhoto, previewBlob, ...bankReview } = scanner.reviewControlsState();
+    const { originalPhoto, previewBlob, ...bankReview } =
+      scanner.reviewControlsState();
     assert.strictEqual(originalPhoto, bankPhoto);
     assert.strictEqual(previewBlob, bankPhoto);
     assert.deepEqual(bankReview, {
       reviewHidden: false,
       title: 'Bankverbindung',
-      consent: 'Bitte prüfen Sie, ob das Dokument vollständig und gut lesbar ist.',
+      consent:
+        'Bitte prüfen Sie, ob das Dokument vollständig und gut lesbar ist.',
       consentChecked: false,
       confirmDisabled: true,
       previewVisible: true,
@@ -2772,8 +2978,16 @@ export {
       originalPhotoStyle: true,
     });
     await scanner.useCapture();
-    assert.equal(nativePhotoCalls.length, 1, 'review warms the local upload copy');
-    assert.equal(preparedCaptureCalls.length, 0, 'without consent no relay payload exists');
+    assert.equal(
+      nativePhotoCalls.length,
+      1,
+      'review warms the local upload copy',
+    );
+    assert.equal(
+      preparedCaptureCalls.length,
+      0,
+      'without consent no relay payload exists',
+    );
     assert.equal(transferredPayloads.length, 0);
     const bankDefinition = scanner.currentWizardDocumentForTest();
     element('consent').checked = true;
@@ -2788,8 +3002,20 @@ export {
     });
     assert.equal(preparedCaptureCalls.length, 1);
     assert.equal(preparedCaptureCalls[0].side, 'bank-proof');
-    assert.deepEqual(Array.from(preparedCaptureCalls[0].jpegBytes), [0xff, 0xd8, 0xff, 0xd9]);
-    assert.equal(transferredPayloads.length, 1);
+    assert.equal(preparedCaptureCalls[0].includeChunks, false);
+    assert.deepEqual(
+      Array.from(preparedCaptureCalls[0].jpegBytes),
+      [0xff, 0xd8, 0xff, 0xd9],
+    );
+    assert.equal(
+      transferredPayloads.length,
+      0,
+      'review only stores the relay payload locally',
+    );
+    assert.deepEqual(scanner.queuedDocumentCaptureStateForTest(), [
+      { slot: 'bank-proof', chunks: null, bytes: [0xaa, 0xbb, 0xcc] },
+    ]);
+    assert.equal(scanner.documentLifecycleState().state, 'dashboard');
 
     // A failed relay-payload preparation wipes its input. Retrying must
     // prepare fresh photo bytes instead of reusing the wiped prewarm buffer.
@@ -2814,10 +3040,10 @@ export {
     const callsBeforeRetry = nativePhotoCalls.length;
     await scanner.useCapture();
     assert.equal(nativePhotoCalls.length, callsBeforeRetry + 1);
-    assert.equal(transferredPayloads.length, transfersBeforeRetry + 1);
-    assert.equal(transferStatuses.at(-1), 'Foto wird übertragen …');
-    assert.equal(transferredPayloads[0].side, 'bank-proof');
-    assert.equal(transferStatuses[0], 'Foto wird übertragen …');
+    assert.equal(transferredPayloads.length, transfersBeforeRetry);
+    assert.deepEqual(scanner.queuedDocumentCaptureStateForTest(), [
+      { slot: 'bank-proof', chunks: null, bytes: [0xaa, 0xbb, 0xcc] },
+    ]);
 
     // A discarded photo must wipe its locally prepared upload copy even if
     // the preparation was still running when the applicant tapped retake.
@@ -2842,7 +3068,118 @@ export {
       await waitUntil(() => discardedBytes.every((byte) => byte === 0)),
       true,
     );
-    assert.equal(transferredPayloads.length, transfersBeforeRetry + 1);
+    assert.equal(transferredPayloads.length, transfersBeforeRetry);
+
+    // Two accepted documents remain only on this phone until "Fertig".
+    // A failed second transfer keeps its local payload for another attempt,
+    // while the first successful transfer is removed from the queue.
+    scanner.prepareHiringWizardTest(10, 3);
+    nativePhotoPreparedSlot = null;
+    const transfersBeforeQueuedFinish = transferredPayloads.length;
+    const confirmationsBeforeQueuedFinish = confirmations;
+    cameraInput.files = [bankPhoto];
+    cameraInput.value = 'bankkarte.jpg';
+    scanner.applyWizardCameraPhoto(cameraInput);
+    element('consent').checked = true;
+    scanner.updateReviewControls();
+    await scanner.useCapture();
+    assert.equal(
+      scanner.hiringWizardState().currentDocumentId,
+      'registration-certificate',
+    );
+    assert.deepEqual(scanner.queuedDocumentCaptureStateForTest(), [
+      { slot: 'bank-card', chunks: null, bytes: [0xaa, 0xbb, 0xcc] },
+    ]);
+
+    cameraInput.files = [bankPhoto];
+    cameraInput.value = 'bankkarte.jpg';
+    scanner.applyWizardCameraPhoto(cameraInput);
+    element('consent').checked = true;
+    scanner.updateReviewControls();
+    await scanner.useCapture();
+    assert.deepEqual(scanner.queuedDocumentCaptureStateForTest(), [
+      { slot: 'bank-card', chunks: null, bytes: [0xaa, 0xbb, 0xcc] },
+      {
+        slot: 'registration-certificate-000001',
+        chunks: null,
+        bytes: [0xaa, 0xbb, 0xcc],
+      },
+    ]);
+    assert.equal(transferredPayloads.length, transfersBeforeQueuedFinish);
+
+    for (
+      let step = 0;
+      step < 20 && scanner.hiringWizardState().currentDocumentId;
+      step += 1
+    ) {
+      scanner.advanceWizard();
+    }
+    assert.equal(scanner.hiringWizardState().currentDocumentId, null);
+    assert.equal(scanner.documentLifecycleState().finishDisabled, false);
+    scanner.setResumableUploadSupportedForTest(true);
+    let releaseFirstTransfer;
+    transferHoldSide = 'bank-card';
+    transferHold = new Promise((resolve) => {
+      releaseFirstTransfer = resolve;
+    });
+    failNextTransferSide = 'registration-certificate-000001';
+    const firstFinish = scanner.finishDocumentSession();
+    const bothTransfersStarted = await waitUntil(
+      () => transferredPayloads.length === transfersBeforeQueuedFinish + 2,
+    );
+    releaseFirstTransfer();
+    transferHoldSide = null;
+    transferHold = null;
+    await firstFinish;
+    assert.equal(
+      bothTransfersStarted,
+      true,
+      'resumable transfers start in parallel',
+    );
+    assert.equal(confirmations, confirmationsBeforeQueuedFinish);
+    assert.equal(scanner.documentLifecycleState().state, 'dashboard');
+    assert.equal(scanner.documentLifecycleState().pendingConfirm, false);
+    assert.deepEqual(
+      transferredPayloads
+        .slice(transfersBeforeQueuedFinish)
+        .map(({ side }) => side),
+      ['bank-card', 'registration-certificate-000001'],
+    );
+    assert.deepEqual(
+      Array.from(transferredPayloads[transfersBeforeQueuedFinish].ciphertext),
+      [0, 0, 0],
+    );
+    assert.deepEqual(scanner.queuedDocumentCaptureStateForTest(), [
+      {
+        slot: 'registration-certificate-000001',
+        chunks: null,
+        bytes: [0xaa, 0xbb, 0xcc],
+      },
+    ]);
+    assert.deepEqual(transferStatuses.slice(transfersBeforeQueuedFinish), [
+      'Fotos und Dateien werden übertragen …',
+      'Fotos und Dateien werden übertragen …',
+    ]);
+
+    await scanner.finishDocumentSession();
+    assert.equal(confirmations, confirmationsBeforeQueuedFinish + 1);
+    assert.equal(scanner.documentLifecycleState().state, 'complete');
+    assert.equal(scanner.documentLifecycleState().sessionClosed, true);
+    assert.deepEqual(
+      transferredPayloads
+        .slice(transfersBeforeQueuedFinish)
+        .map(({ side }) => side),
+      [
+        'bank-card',
+        'registration-certificate-000001',
+        'registration-certificate-000001',
+      ],
+    );
+    assert.deepEqual(scanner.queuedDocumentCaptureStateForTest(), []);
+    assert.deepEqual(
+      Array.from(transferredPayloads.at(-1).ciphertext),
+      [0, 0, 0],
+    );
 
     // Controlled detection may route a tall bank document to bank-proof.
     // The relay JPEG keeps the entire camera frame in both routing cases.
@@ -2860,9 +3197,15 @@ export {
           moveTo() {},
           lineTo() {},
           closePath() {},
-          clip() { operations.push('clip'); },
-          transform() { operations.push('transform'); },
-          drawImage(...args) { operations.push({ draw: args }); },
+          clip() {
+            operations.push('clip');
+          },
+          transform() {
+            operations.push('transform');
+          },
+          drawImage(...args) {
+            operations.push({ draw: args });
+          },
           fillRect() {},
           getImageData() {
             operations.push('getImageData');
@@ -2872,13 +3215,17 @@ export {
               data: new Uint8ClampedArray(canvas.width * canvas.height * 4),
             };
           },
-          putImageData() { operations.push('putImageData'); },
+          putImageData() {
+            operations.push('putImageData');
+          },
         }),
         toBlob(callback, type, quality) {
           operations.push({ encode: { type, quality } });
-          callback(new Blob([Uint8Array.from([0xff, 0xd8, 0xff, 0xd9])], {
-            type: 'image/jpeg',
-          }));
+          callback(
+            new Blob([Uint8Array.from([0xff, 0xd8, 0xff, 0xd9])], {
+              type: 'image/jpeg',
+            }),
+          );
         },
       };
       photoCanvases.push({ canvas, operations });
@@ -2888,37 +3235,67 @@ export {
     defineGlobal('createImageBitmap', async () => ({
       width: 1600,
       height: 1200,
-      close() { closedBitmaps += 1; },
+      close() {
+        closedBitmaps += 1;
+      },
     }));
     nextStillDetection = {
       corners: [
-        { x: 550, y: 50 }, { x: 1050, y: 50 },
-        { x: 1050, y: 1150 }, { x: 550, y: 1150 },
+        { x: 550, y: 50 },
+        { x: 1050, y: 50 },
+        { x: 1050, y: 1150 },
+        { x: 550, y: 1150 },
       ],
     };
     const routedBankPhoto = await scanner.prepareWizardCameraPhoto(
-      bankPhoto, bankDefinition, 'bank-card',
+      bankPhoto,
+      bankDefinition,
+      'bank-card',
     );
     assert.equal(routedBankPhoto.slot, 'bank-proof');
     assert.equal(routedBankPhoto.sourceWidth, 1600);
     assert.equal(routedBankPhoto.sourceHeight, 1200);
     assert.equal(photoCanvases.length, 1);
-    assert.deepEqual(photoCanvases[0].operations.find((op) => op.encode)?.encode, {
-      type: 'image/jpeg', quality: 0.88,
-    });
-    assert.deepEqual(photoCanvases[0].operations.find((op) => op.draw)?.draw.slice(1, 5), [0, 0, 1600, 1200]);
-    assert.ok(!photoCanvases[0].operations.some((op) => typeof op === 'string' && /clip|transform|getImageData|putImageData/.test(op)));
+    assert.deepEqual(
+      photoCanvases[0].operations.find((op) => op.encode)?.encode,
+      {
+        type: 'image/jpeg',
+        quality: 0.88,
+      },
+    );
+    assert.deepEqual(
+      photoCanvases[0].operations.find((op) => op.draw)?.draw.slice(1, 5),
+      [0, 0, 1600, 1200],
+    );
+    assert.ok(
+      !photoCanvases[0].operations.some(
+        (op) =>
+          typeof op === 'string' &&
+          /clip|transform|getImageData|putImageData/.test(op),
+      ),
+    );
     routedBankPhoto.bytes.fill(0);
 
     photoCanvases.length = 0;
     nextStillDetection = null;
     const uncroppedBankPhoto = await scanner.prepareWizardCameraPhoto(
-      bankPhoto, bankDefinition, 'bank-card',
+      bankPhoto,
+      bankDefinition,
+      'bank-card',
     );
     assert.equal(uncroppedBankPhoto.slot, 'bank-card');
     assert.equal(photoCanvases.length, 1);
-    assert.deepEqual(photoCanvases[0].operations.find((op) => op.draw)?.draw.slice(1, 5), [0, 0, 1600, 1200]);
-    assert.ok(!photoCanvases[0].operations.some((op) => typeof op === 'string' && /clip|transform|getImageData|putImageData/.test(op)));
+    assert.deepEqual(
+      photoCanvases[0].operations.find((op) => op.draw)?.draw.slice(1, 5),
+      [0, 0, 1600, 1200],
+    );
+    assert.ok(
+      !photoCanvases[0].operations.some(
+        (op) =>
+          typeof op === 'string' &&
+          /clip|transform|getImageData|putImageData/.test(op),
+      ),
+    );
     assert.equal(stillDetectionCalls.length, 2);
     assert.equal(closedBitmaps, 2);
     uncroppedBankPhoto.bytes.fill(0);
@@ -2930,6 +3307,7 @@ export {
       type: 'image/jpeg',
     });
     const selfieInput = element('wizard-selfie-input');
+    const nativeCallsBeforePassbildReview = nativePhotoCalls.length;
     selfieInput.files = [passbild];
     selfieInput.value = 'passbild.jpg';
     selfieInput.dispatchEvent({ type: 'change' });
@@ -2939,7 +3317,7 @@ export {
     assert.strictEqual(scanner.reviewControlsState().previewBlob, passbild);
     assert.equal(scanner.reviewControlsState().processingHidden, true);
     assert.equal(scanner.reviewControlsState().confirmDisabled, true);
-    assert.equal(nativePhotoCalls.length, 4);
+    assert.equal(nativePhotoCalls.length, nativeCallsBeforePassbildReview);
 
     // The preview-only test session exercises the real review controls while
     // keeping captured documents entirely on this phone.
@@ -2956,7 +3334,10 @@ export {
       /Testmodus/,
     );
     assert.equal(scanner.documentLifecycleState().state, 'dashboard');
-    assert.equal(scanner.hiringWizardState().currentDocumentId, 'identity-document');
+    assert.equal(
+      scanner.hiringWizardState().currentDocumentId,
+      'identity-document',
+    );
     assert.equal(unexpectedNetworkCalls, 0);
 
     const demoPhoto = new File(['desktop-frei'], 'ausweis.jpg', {

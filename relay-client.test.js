@@ -10,19 +10,103 @@ import {
   decryptStaticBootstrap,
   deriveCompactStaticPairing,
   disposePreparedCapture,
+  ensureCaptureChunks,
   importCaptureKey,
   importStaticPairingKey,
   isPdfCapableCaptureSlot,
   PLAIN_CAPTURE_IV_BASE64URL,
   prepareEncryptedCapture,
   preparePlainCapture,
+  releaseCaptureChunks,
   RelayError,
   uploadChunksConcurrently,
   uploadChunksWithBatchFallback,
+  uploadResumablePayload,
   waitForStaticSession,
 } from './relay-client.js';
 
 const SESSION_ID = '11111111-1111-4111-8111-111111111111';
+const DRIVE_UPLOAD_URL =
+  'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=test-session';
+
+test('direct Drive upload sends raw bytes without Google credentials', async () => {
+  const bytes = Uint8Array.from([1, 2, 3, 4]);
+  let observed;
+  await uploadResumablePayload(DRIVE_UPLOAD_URL, bytes, {
+    fetchImpl: async (url, options) => {
+      observed = { url, options };
+      return new Response('{}', { status: 200 });
+    },
+  });
+  assert.equal(observed.url, DRIVE_UPLOAD_URL);
+  assert.equal(observed.options.method, 'PUT');
+  assert.equal(observed.options.credentials, 'omit');
+  assert.equal(observed.options.referrerPolicy, 'no-referrer');
+  assert.deepEqual([...observed.options.body], [...bytes]);
+  assert.deepEqual(observed.options.headers, {
+    'Content-Type': 'application/octet-stream',
+  });
+});
+
+test('direct Drive upload resumes after a lost response at the confirmed offset', async () => {
+  const bytes = Uint8Array.from([1, 2, 3, 4, 5, 6]);
+  const calls = [];
+  await uploadResumablePayload(DRIVE_UPLOAD_URL, bytes, {
+    fetchImpl: async (_url, options) => {
+      calls.push(options);
+      if (calls.length === 1) throw new TypeError('network interrupted');
+      if (calls.length === 2) {
+        return new Response(null, {
+          status: 308,
+          headers: { Range: 'bytes=0-2' },
+        });
+      }
+      return new Response('{}', { status: 200 });
+    },
+  });
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1].headers['Content-Range'], 'bytes */6');
+  assert.equal(calls[2].headers['Content-Range'], 'bytes 3-5/6');
+  assert.deepEqual([...calls[2].body], [4, 5, 6]);
+});
+
+test('direct Drive upload rejects a different host before sending bytes', async () => {
+  let called = false;
+  await assert.rejects(
+    uploadResumablePayload(
+      'https://example.com/upload/drive/v3/files?uploadType=resumable&upload_id=x',
+      Uint8Array.of(1),
+      {
+        fetchImpl: async () => {
+          called = true;
+        },
+      },
+    ),
+    (error) => error instanceof RelayError && error.code === 'invalid-response',
+  );
+  assert.equal(called, false);
+});
+
+test('a queued capture retains raw bytes and materializes legacy chunks only on demand', async () => {
+  const prepared = await preparePlainCapture({
+    sessionId: SESSION_ID,
+    phoneSession: 'phone',
+    side: 'resume',
+    protocolVersion: '2',
+    jpegBytes: Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]),
+    width: 1400,
+    height: 1980,
+    includeChunks: false,
+  });
+  assert.equal(prepared.chunks, null);
+  const expectedChunks = prepared.manifest.totalChunks;
+  assert.equal(ensureCaptureChunks(prepared).length, expectedChunks);
+  releaseCaptureChunks(prepared);
+  assert.equal(prepared.chunks, null);
+  assert.equal(ensureCaptureChunks(prepared).length, expectedChunks);
+  disposePreparedCapture(prepared);
+  assert.ok(prepared.payload.every((byte) => byte === 0));
+});
 
 test('compact QR derives the static station and pairing key without retaining the code', async () => {
   const compactCode = Uint8Array.from(
@@ -426,9 +510,11 @@ test('AES-GCM payload decrypts to the versioned header and exact JPEG bytes', as
   assert.deepEqual(plaintext.subarray(4 + headerLength), expectedJpeg);
   plaintext.fill(0);
   aad.fill(0);
+  const uploadedChunks = prepared.chunks;
   disposePreparedCapture(prepared);
   assert.ok(prepared.ciphertext.every((byte) => byte === 0));
-  assert.ok(prepared.chunks.every((chunk) => chunk === ''));
+  assert.ok(uploadedChunks.every((chunk) => chunk === ''));
+  assert.equal(prepared.chunks, null);
 });
 
 test('current captures send the versioned container without AES encryption', async () => {
@@ -467,9 +553,11 @@ test('current captures send the versioned container without AES encryption', asy
   assert.equal(header.side, 'front');
   assert.deepEqual(prepared.payload.subarray(4 + headerLength), expectedJpeg);
 
+  const uploadedChunks = prepared.chunks;
   disposePreparedCapture(prepared);
   assert.ok(prepared.payload.every((byte) => byte === 0));
-  assert.ok(prepared.chunks.every((chunk) => chunk === ''));
+  assert.ok(uploadedChunks.every((chunk) => chunk === ''));
+  assert.equal(prepared.chunks, null);
 });
 
 test('version-2 capture binds the document slot into the v2 header and AAD', async () => {
@@ -646,7 +734,10 @@ test('chunk upload stops scheduling after a failure and waits for its running si
 });
 
 test('batch upload groups unchanged chunks into fewer requests and counts completed chunks', async () => {
-  const chunks = Array.from({ length: 17 }, (_value, index) => `chunk-${index}`);
+  const chunks = Array.from(
+    { length: 17 },
+    (_value, index) => `chunk-${index}`,
+  );
   const batches = [];
   const singles = [];
   const progress = [];
@@ -659,35 +750,57 @@ test('batch upload groups unchanged chunks into fewer requests and counts comple
 
   assert.equal(supported, true);
   assert.equal(batches.length, 3);
-  assert.deepEqual(batches.map((batch) => batch.length), [8, 8, 1]);
-  assert.deepEqual(batches.flat(), chunks.map((chunkBase64, index) => ({
-    index, chunkBase64,
-  })));
+  assert.deepEqual(
+    batches.map((batch) => batch.length),
+    [8, 8, 1],
+  );
+  assert.deepEqual(
+    batches.flat(),
+    chunks.map((chunkBase64, index) => ({
+      index,
+      chunkBase64,
+    })),
+  );
   assert.deepEqual(singles, []);
-  assert.deepEqual(progress, [[8, 17], [16, 17], [17, 17]]);
+  assert.deepEqual(progress, [
+    [8, 17],
+    [16, 17],
+    [17, 17],
+  ]);
 });
 
 test('one accepted batch completes a small file without scheduling an empty remainder', async () => {
   for (const chunkCount of [2, 8]) {
-    const chunks = Array.from({ length: chunkCount }, (_value, index) => `chunk-${index}`);
+    const chunks = Array.from(
+      { length: chunkCount },
+      (_value, index) => `chunk-${index}`,
+    );
     const batches = [];
     const progress = [];
     const supported = await uploadChunksWithBatchFallback(
       chunks,
       async (batch) => batches.push(batch),
-      async () => { throw new Error('single-chunk fallback must not run'); },
+      async () => {
+        throw new Error('single-chunk fallback must not run');
+      },
       { onProgress: (completed, total) => progress.push([completed, total]) },
     );
     assert.equal(supported, true);
-    assert.deepEqual(batches, [chunks.map((chunkBase64, index) => ({
-      index, chunkBase64,
-    }))]);
+    assert.deepEqual(batches, [
+      chunks.map((chunkBase64, index) => ({
+        index,
+        chunkBase64,
+      })),
+    ]);
     assert.deepEqual(progress, [[chunkCount, chunkCount]]);
   }
 });
 
 test('advertised batch support starts all photo batches in one network round', async () => {
-  const chunks = Array.from({ length: 17 }, (_value, index) => `chunk-${index}`);
+  const chunks = Array.from(
+    { length: 17 },
+    (_value, index) => `chunk-${index}`,
+  );
   const gates = Array.from({ length: 3 }, () => Promise.withResolvers());
   const started = [];
   const transfer = uploadChunksWithBatchFallback(
@@ -697,7 +810,9 @@ test('advertised batch support starts all photo batches in one network round', a
       started.push(batch.map(({ index }) => index));
       await gates[group].promise;
     },
-    async () => { throw new Error('single-chunk fallback must not run'); },
+    async () => {
+      throw new Error('single-chunk fallback must not run');
+    },
     { confirmedBatchSupport: true },
   );
   await new Promise((resolve) => setImmediate(resolve));
@@ -711,7 +826,10 @@ test('advertised batch support starts all photo batches in one network round', a
 });
 
 test('advertised batch support resends all chunks after a mixed-relay rejection', async () => {
-  const chunks = Array.from({ length: 10 }, (_value, index) => `chunk-${index}`);
+  const chunks = Array.from(
+    { length: 10 },
+    (_value, index) => `chunk-${index}`,
+  );
   const staged = new Map();
   let unsupported = false;
   const supported = await uploadChunksWithBatchFallback(
@@ -725,7 +843,9 @@ test('advertised batch support resends all chunks after a mixed-relay rejection'
     async (index, chunkBase64) => staged.set(index, chunkBase64),
     {
       confirmedBatchSupport: true,
-      onBatchUnsupported: () => { unsupported = true; },
+      onBatchUnsupported: () => {
+        unsupported = true;
+      },
     },
   );
   assert.equal(supported, false);
@@ -737,27 +857,34 @@ test('advertised batch support resends all chunks after a mixed-relay rejection'
 });
 
 test('batch upload falls back after one old-relay rejection and keeps that decision on retry', async () => {
-  const chunks = Array.from({ length: 10 }, (_value, index) => `chunk-${index}`);
+  const chunks = Array.from(
+    { length: 10 },
+    (_value, index) => `chunk-${index}`,
+  );
   const singles = [];
   let batchRequests = 0;
   let batchSupported = true;
   const oldRelay = async (_url, options) => {
     const { action } = JSON.parse(options.body);
     if (action === 'upload-batch') batchRequests += 1;
-    return new Response(JSON.stringify({
-      schemaVersion: 1,
-      action: action === 'upload-batch' ? '' : action,
-      status: action === 'upload-batch' ? 'failed' : 'received',
-      code: action === 'upload-batch' ? 'invalid-response' : undefined,
-      retryable: false,
-    }), { status: 200 });
+    return new Response(
+      JSON.stringify({
+        schemaVersion: 1,
+        action: action === 'upload-batch' ? '' : action,
+        status: action === 'upload-batch' ? 'failed' : 'received',
+        code: action === 'upload-batch' ? 'invalid-response' : undefined,
+        retryable: false,
+      }),
+      { status: 200 },
+    );
   };
-  const uploadBatch = async (batch) => callRelay(
-    'https://script.google.com/macros/s/example/exec',
-    'upload-batch',
-    { chunks: batch },
-    { fetchImpl: oldRelay },
-  );
+  const uploadBatch = async (batch) =>
+    callRelay(
+      'https://script.google.com/macros/s/example/exec',
+      'upload-batch',
+      { chunks: batch },
+      { fetchImpl: oldRelay },
+    );
   const uploadChunk = async (index, chunk) => {
     singles.push([index, chunk]);
     await callRelay(
@@ -768,7 +895,9 @@ test('batch upload falls back after one old-relay rejection and keeps that decis
     );
   };
   const options = {
-    onBatchUnsupported: () => { batchSupported = false; },
+    onBatchUnsupported: () => {
+      batchSupported = false;
+    },
     onProgress: () => {},
   };
 
@@ -780,14 +909,15 @@ test('batch upload falls back after one old-relay rejection and keeps that decis
   );
   assert.equal(batchSupported, false);
   assert.equal(batchRequests, 1);
-  assert.deepEqual(singles, chunks.map((chunk, index) => [index, chunk]));
-
-  await uploadChunksWithBatchFallback(
-    chunks,
-    uploadBatch,
-    uploadChunk,
-    { ...options, allowBatch: batchSupported },
+  assert.deepEqual(
+    singles,
+    chunks.map((chunk, index) => [index, chunk]),
   );
+
+  await uploadChunksWithBatchFallback(chunks, uploadBatch, uploadChunk, {
+    ...options,
+    allowBatch: batchSupported,
+  });
   assert.equal(batchRequests, 1);
   assert.equal(singles.length, 20);
 });
@@ -800,7 +930,9 @@ test('batch upload does not hide a genuine relay failure behind the fallback', a
       async () => {
         throw new RelayError('Sitzung abgelaufen', false, 'unauthorized');
       },
-      async () => { singleCalls += 1; },
+      async () => {
+        singleCalls += 1;
+      },
     ),
     (error) => error instanceof RelayError && error.code === 'unauthorized',
   );
@@ -808,7 +940,10 @@ test('batch upload does not hide a genuine relay failure behind the fallback', a
 });
 
 test('fallback resends every chunk even if a rejected batch staged some first', async () => {
-  const chunks = Array.from({ length: 10 }, (_value, index) => `chunk-${index}`);
+  const chunks = Array.from(
+    { length: 10 },
+    (_value, index) => `chunk-${index}`,
+  );
   const staged = new Map();
   const supported = await uploadChunksWithBatchFallback(
     chunks,
