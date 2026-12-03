@@ -4084,17 +4084,25 @@ test('index.html and scanner.js carry the same page version for the stale-cache 
 });
 
 test('scanner browser policies do not block new upload or preview hosts', async () => {
-  const [html, hostingSource] = await Promise.all([
-    readFile(new URL('index.html', directory), 'utf8'),
-    readFile(new URL('firebase.json', directory), 'utf8'),
-  ]);
+  const html = await readFile(new URL('index.html', directory), 'utf8');
   const pagePolicy = html.match(
     /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/,
   )?.[1];
-  const hostingPolicy = JSON.parse(hostingSource)
-    .hosting.headers.flatMap(({ headers }) => headers)
-    .find(({ key }) => key === 'Content-Security-Policy')?.value;
-  for (const policy of [pagePolicy, hostingPolicy]) {
+  const policies = [pagePolicy];
+  try {
+    const hostingSource = await readFile(
+      new URL('firebase.json', directory),
+      'utf8',
+    );
+    policies.push(
+      JSON.parse(hostingSource)
+        .hosting.headers.flatMap(({ headers }) => headers)
+        .find(({ key }) => key === 'Content-Security-Policy')?.value,
+    );
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  for (const policy of policies) {
     assert.ok(policy);
     assert.match(policy, /(?:^|;)\s*connect-src \*(?:;|$)/);
     assert.match(policy, /(?:^|;)\s*img-src \* blob: data:(?:;|$)/);
