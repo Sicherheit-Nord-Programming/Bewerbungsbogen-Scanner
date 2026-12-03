@@ -667,6 +667,75 @@ test('batch upload groups unchanged chunks into fewer requests and counts comple
   assert.deepEqual(progress, [[8, 17], [16, 17], [17, 17]]);
 });
 
+test('one accepted batch completes a small file without scheduling an empty remainder', async () => {
+  for (const chunkCount of [2, 8]) {
+    const chunks = Array.from({ length: chunkCount }, (_value, index) => `chunk-${index}`);
+    const batches = [];
+    const progress = [];
+    const supported = await uploadChunksWithBatchFallback(
+      chunks,
+      async (batch) => batches.push(batch),
+      async () => { throw new Error('single-chunk fallback must not run'); },
+      { onProgress: (completed, total) => progress.push([completed, total]) },
+    );
+    assert.equal(supported, true);
+    assert.deepEqual(batches, [chunks.map((chunkBase64, index) => ({
+      index, chunkBase64,
+    }))]);
+    assert.deepEqual(progress, [[chunkCount, chunkCount]]);
+  }
+});
+
+test('advertised batch support starts all photo batches in one network round', async () => {
+  const chunks = Array.from({ length: 17 }, (_value, index) => `chunk-${index}`);
+  const gates = Array.from({ length: 3 }, () => Promise.withResolvers());
+  const started = [];
+  const transfer = uploadChunksWithBatchFallback(
+    chunks,
+    async (batch) => {
+      const group = started.length;
+      started.push(batch.map(({ index }) => index));
+      await gates[group].promise;
+    },
+    async () => { throw new Error('single-chunk fallback must not run'); },
+    { confirmedBatchSupport: true },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(started, [
+    [0, 1, 2, 3, 4, 5, 6, 7],
+    [8, 9, 10, 11, 12, 13, 14, 15],
+    [16],
+  ]);
+  gates.forEach((gate) => gate.resolve());
+  assert.equal(await transfer, true);
+});
+
+test('advertised batch support resends all chunks after a mixed-relay rejection', async () => {
+  const chunks = Array.from({ length: 10 }, (_value, index) => `chunk-${index}`);
+  const staged = new Map();
+  let unsupported = false;
+  const supported = await uploadChunksWithBatchFallback(
+    chunks,
+    async (batch) => {
+      batch.forEach(({ index, chunkBase64 }) => staged.set(index, chunkBase64));
+      if (batch[0].index === 0) {
+        throw new RelayError('Unbekannte Aktion', false, 'invalid-response');
+      }
+    },
+    async (index, chunkBase64) => staged.set(index, chunkBase64),
+    {
+      confirmedBatchSupport: true,
+      onBatchUnsupported: () => { unsupported = true; },
+    },
+  );
+  assert.equal(supported, false);
+  assert.equal(unsupported, true);
+  assert.deepEqual(
+    [...staged.entries()].sort(([left], [right]) => left - right),
+    chunks.map((chunk, index) => [index, chunk]),
+  );
+});
+
 test('batch upload falls back after one old-relay rejection and keeps that decision on retry', async () => {
   const chunks = Array.from({ length: 10 }, (_value, index) => `chunk-${index}`);
   const singles = [];

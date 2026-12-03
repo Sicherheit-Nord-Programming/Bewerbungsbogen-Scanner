@@ -282,8 +282,9 @@ export async function uploadChunksConcurrently(
 
 /**
  * A newer relay accepts several unchanged 64-KiB Base64 chunks in one
- * request. Probe only the first group so a relay without this action rejects
- * at most one request before the original per-chunk upload takes over.
+ * request. If support has not been confirmed, probe only the first group so
+ * an older relay rejects at most one request. A relay that advertised batch
+ * support can receive all groups concurrently without the probe delay.
  */
 export async function uploadChunksWithBatchFallback(
   chunks,
@@ -291,6 +292,7 @@ export async function uploadChunksWithBatchFallback(
   uploadChunk,
   {
     allowBatch = true,
+    confirmedBatchSupport = false,
     batchSize = 8,
     batchConcurrency = 4,
     chunkConcurrency = 8,
@@ -307,10 +309,11 @@ export async function uploadChunksWithBatchFallback(
   if (!Number.isSafeInteger(batchSize) || batchSize < 2 || batchSize > 8) {
     throw new TypeError('Die Batch-Größe ist ungültig.');
   }
-  const uploadOneByOne = async () => {
+  const uploadOneByOne = async (progressFloor = 0) => {
     await uploadChunksConcurrently(chunks, uploadChunk, {
       maxConcurrency: chunkConcurrency,
-      onProgress,
+      onProgress: (completed, total) =>
+        onProgress(Math.max(progressFloor, completed), total),
     });
   };
   if (!allowBatch || chunks.length === 1) {
@@ -328,8 +331,22 @@ export async function uploadChunksWithBatchFallback(
     );
   }
 
+  let completed = 0;
+  const uploadGroup = async (batch) => {
+    await uploadBatch(batch);
+    completed += batch.length;
+    onProgress(completed, chunks.length);
+  };
   try {
-    await uploadBatch(batches[0]);
+    if (!confirmedBatchSupport) await uploadGroup(batches[0]);
+    const remaining = confirmedBatchSupport ? batches : batches.slice(1);
+    if (remaining.length) {
+      await uploadChunksConcurrently(
+        remaining,
+        async (_batchIndex, batch) => uploadGroup(batch),
+        { maxConcurrency: batchConcurrency },
+      );
+    }
   } catch (error) {
     if (
       !(error instanceof RelayError) ||
@@ -339,21 +356,9 @@ export async function uploadChunksWithBatchFallback(
       throw error;
     }
     onBatchUnsupported();
-    await uploadOneByOne();
+    await uploadOneByOne(completed);
     return false;
   }
-
-  let completed = batches[0].length;
-  onProgress(completed, chunks.length);
-  await uploadChunksConcurrently(
-    batches.slice(1),
-    async (_batchIndex, batch) => {
-      await uploadBatch(batch);
-      completed += batch.length;
-      onProgress(completed, chunks.length);
-    },
-    { maxConcurrency: batchConcurrency },
-  );
   return true;
 }
 

@@ -200,6 +200,7 @@ test('document wizard keeps capture and file inputs distinct and uses local PDF 
     script,
     /batchUploadSupported = await uploadChunksWithBatchFallback\(/,
   );
+  assert.match(script, /confirmedBatchSupport: batchUploadSupported,/);
   assert.match(script, /void preloadPhoneFileRenderer\(\)\.catch/);
   assert.match(script, /ui\.status\(statusText\)/);
   assert.match(script, /Foto wird übertragen …/);

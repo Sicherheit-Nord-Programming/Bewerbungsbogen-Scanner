@@ -44,12 +44,12 @@ import {
   relayPageBackground,
   relayPageLayout,
   scannerDocumentsForSession,
-} from './scanner-core.js?v=20261203-batch-review-v42';
+} from './scanner-core.js?v=20261203-batch-fix-v43';
 import {
   cancelDocumentRecognition,
   disposeDocumentRecognizer,
   recognizeDocumentCanvas,
-} from './document-recognizer.js?v=20261203-batch-review-v42';
+} from './document-recognizer.js?v=20261203-batch-fix-v43';
 import {
   callRelayWithRecovery,
   createPhoneSession,
@@ -65,18 +65,18 @@ import {
   uploadChunksConcurrently,
   uploadChunksWithBatchFallback,
   waitForStaticSession,
-} from './relay-client.js?v=20261203-batch-review-v42';
+} from './relay-client.js?v=20261203-batch-fix-v43';
 
 import {
   pickPhoneFiles,
   preloadPhoneFileRenderer,
   renderPhoneFile,
-} from './file-capture.js?v=20261203-batch-review-v42';
+} from './file-capture.js?v=20261203-batch-fix-v43';
 import {
   detectDocument,
   quadAspect,
   quadSize,
-} from './document-detector.js?v=20261203-batch-review-v42';
+} from './document-detector.js?v=20261203-batch-fix-v43';
 import {
   applyDocumentCornerOffsets,
   createDocumentAutoCaptureState,
@@ -89,7 +89,7 @@ import {
   namedDocumentQuad,
   scaleDocumentQuad,
   updateDocumentAutoCaptureState,
-} from './document-scanner-controller.js?v=20261203-batch-review-v42';
+} from './document-scanner-controller.js?v=20261203-batch-fix-v43';
 
 // The QR code opens "/". A browser may still hold an older cached copy of
 // that page, which then loads this newer script (Firebase serves the current
@@ -97,7 +97,7 @@ import {
 // elements, so the page reloads itself once under a fresh URL. The secure
 // fragment is re-attached; bootstrap-hash.js already moved it into memory.
 // index.html carries an element named after its exact version.
-const PAGE_VERSION = '20261203-batch-review-v42';
+const PAGE_VERSION = '20261203-batch-fix-v43';
 const FRESH_PAGE_PARAMETER = 'seite';
 const STANDALONE_PREVIEW_HOST =
   'sicherheit-nord-ausweisscan--scanner-test-a6dnfer6.web.app';
@@ -1985,7 +1985,7 @@ function ensureDocumentDetectorWorker() {
   try {
     const worker = new Worker(
       new URL(
-        './document-scanner-worker.js?v=20261203-batch-review-v42',
+        './document-scanner-worker.js?v=20261203-batch-fix-v43',
         import.meta.url,
       ),
     );
@@ -4228,6 +4228,7 @@ async function transferPreparedPayload(
     },
     {
       allowBatch: batchUploadSupported,
+      confirmedBatchSupport: batchUploadSupported,
       batchConcurrency: UPLOAD_BATCH_CONCURRENCY,
       chunkConcurrency: UPLOAD_CONCURRENCY,
       onProgress: (completed, total) => {
