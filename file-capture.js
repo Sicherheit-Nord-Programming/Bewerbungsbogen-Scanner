@@ -11,6 +11,16 @@ const QUALIFICATION_CERTIFICATE_SLOT_PATTERN =
 const A4_OUTPUT_WIDTH = 1_200;
 const CARD_OUTPUT_WIDTH = 1_400;
 const FILE_JPEG_QUALITY = 0.88;
+const ORIGINAL_FILE_MAX_BYTES = 30 * 1024 * 1024;
+const ORIGINAL_MIME_BY_EXTENSION = Object.freeze({
+  pdf: 'application/pdf',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  heic: 'image/heic',
+  heif: 'image/heif',
+});
 
 // Full-page documents use a portrait canvas without any card crop (set 10
 // adds the health insurance document, the online banking proof and the
@@ -68,6 +78,31 @@ export function validatePhoneFile(
   ) {
     throw new Error('Bitte eine PDF-Datei oder ein Foto auswählen.');
   }
+}
+
+/** Read the selected file without changing its bytes; previews are separate. */
+export async function readOriginalPhoneFile(file) {
+  validatePhoneFile(file, { maxFileBytes: ORIGINAL_FILE_MAX_BYTES });
+  const extension = /\.([a-z0-9]+)$/iu.exec(file.name || '')?.[1]?.toLowerCase();
+  const mime = [
+    'application/pdf',
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'image/heic',
+    'image/heif',
+  ].includes(file.type)
+    ? file.type
+    : ORIGINAL_MIME_BY_EXTENSION[extension];
+  if (!mime) throw new Error('Das Dateiformat konnte nicht erkannt werden.');
+  const fallbackExtension = mime === 'image/jpeg' ? 'jpg' : mime.split('/')[1];
+  const fileName = (file.name || `aufnahme.${fallbackExtension}`).slice(0, 255);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes.length !== file.size) {
+    bytes.fill(0);
+    throw new Error('Die Originaldatei konnte nicht vollständig gelesen werden.');
+  }
+  return { bytes, mime, fileName };
 }
 
 // Chrome on Android adds a "Kamera" entry to every <input type="file"> that
@@ -332,8 +367,12 @@ export async function renderPhoneFile(
     outputWidth,
     maxFileBytes,
     maxImagePixels = DEFAULT_MAX_IMAGE_PIXELS,
+    maxPreviewBytes = null,
     background = '#ffffff',
     trimWhiteMargins = false,
+    // Current hiring uploads keep the photo or PDF page's full proportions.
+    // `outputWidth` is the maximum long edge when this option is enabled.
+    preserveSourceAspect = false,
     // [minimum, maximum] width/height ratio: the preview keeps the shape of
     // the source within this range instead of `aspectRatio` (tall phone
     // screenshots of the online banking proof).
@@ -349,19 +388,29 @@ export async function renderPhoneFile(
   context.fillStyle = background;
   context.fillRect(0, 0, canvas.width, canvas.height);
   const fitCanvasToSource = (sourceWidth, sourceHeight) => {
-    if (!sourceAspectRange || !(sourceWidth > 0) || !(sourceHeight > 0)) {
+    if (!(sourceWidth > 0) || !(sourceHeight > 0)) {
       return;
     }
-    const [minimum, maximum] = sourceAspectRange;
-    const ratio = Math.min(
-      maximum,
-      Math.max(minimum, sourceWidth / sourceHeight),
-    );
-    canvas.height = Math.round(canvas.width / ratio);
+    if (preserveSourceAspect) {
+      const longEdge = outputWidth ?? canvas.width;
+      const scale = Math.min(1, longEdge / Math.max(sourceWidth, sourceHeight));
+      canvas.width = Math.max(1, Math.round(sourceWidth * scale));
+      canvas.height = Math.max(1, Math.round(sourceHeight * scale));
+    } else if (sourceAspectRange) {
+      const [minimum, maximum] = sourceAspectRange;
+      const ratio = Math.min(
+        maximum,
+        Math.max(minimum, sourceWidth / sourceHeight),
+      );
+      canvas.height = Math.round(canvas.width / ratio);
+    } else {
+      return;
+    }
     context.fillStyle = background;
     context.fillRect(0, 0, canvas.width, canvas.height);
   };
   let pageCanvas = null;
+  let previewScaleCanvas = null;
   let pdfBytes = null;
   let sourceBytes = null;
   let pdf = null;
@@ -513,23 +562,57 @@ export async function renderPhoneFile(
       };
       drawContained(context, canvas, source, crop);
     }
-    const blob = await new Promise((resolve, reject) =>
-      canvas.toBlob(
-        (value) =>
-          value
-            ? resolve(value)
-            : reject(new Error('Die Vorschau konnte nicht erstellt werden.')),
-        'image/jpeg',
-        FILE_JPEG_QUALITY,
-      ),
-    );
+    const qualities = maxPreviewBytes
+      ? [FILE_JPEG_QUALITY, 0.78, 0.68, 0.55, 0.4]
+      : [FILE_JPEG_QUALITY];
+    let previewCanvas = canvas;
+    let blob;
+    while (true) {
+      for (const quality of qualities) {
+        blob = await new Promise((resolve, reject) =>
+          previewCanvas.toBlob(
+            (value) =>
+              value
+                ? resolve(value)
+                : reject(new Error('Die Vorschau konnte nicht erstellt werden.')),
+            'image/jpeg',
+            quality,
+          ),
+        );
+        if (!maxPreviewBytes || blob.size <= maxPreviewBytes) break;
+      }
+      if (!maxPreviewBytes || blob.size <= maxPreviewBytes) break;
+      if (previewCanvas.width <= 1 && previewCanvas.height <= 1) {
+        throw new Error('Die Vorschau konnte nicht erstellt werden.');
+      }
+      const smaller = document.createElement('canvas');
+      smaller.width = Math.max(1, Math.floor(previewCanvas.width * 0.75));
+      smaller.height = Math.max(1, Math.floor(previewCanvas.height * 0.75));
+      const smallerContext = smaller.getContext('2d', { alpha: false });
+      if (!smallerContext) {
+        throw new Error('Die Vorschau konnte nicht erstellt werden.');
+      }
+      smallerContext.drawImage(
+        previewCanvas,
+        0,
+        0,
+        smaller.width,
+        smaller.height,
+      );
+      if (previewScaleCanvas) {
+        previewScaleCanvas.width = 0;
+        previewScaleCanvas.height = 0;
+      }
+      previewScaleCanvas = smaller;
+      previewCanvas = smaller;
+    }
     const bytes = new Uint8Array(await blob.arrayBuffer());
     return {
       blob,
       bytes,
       pdfBytes,
-      width: canvas.width,
-      height: canvas.height,
+      width: previewCanvas.width,
+      height: previewCanvas.height,
       pageCount,
       quality: { accepted: true, status: 'accepted' },
       fromFile: true,
@@ -548,6 +631,10 @@ export async function renderPhoneFile(
     if (pageCanvas) {
       pageCanvas.width = 0;
       pageCanvas.height = 0;
+    }
+    if (previewScaleCanvas) {
+      previewScaleCanvas.width = 0;
+      previewScaleCanvas.height = 0;
     }
     try {
       if (pdf) await pdf.destroy();

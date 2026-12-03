@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
@@ -101,9 +102,11 @@ test('document wizard keeps capture and file inputs distinct and uses local PDF 
   assert.match(html, /id="wizard-tax-type"/);
   assert.match(html, /id="upload-progress"[^>]+aria-hidden="true"[^>]+hidden/);
   // The upload bar belongs to relay transfers, never to the local demo.
-  assert.match(
-    script,
-    /if \(!pendingConfirm && !standalonePreviewActive\) setProgress\(0\);\s+elements\.uploadProgress\.hidden = pendingConfirm \|\| standalonePreviewActive;/,
+  assert.ok(
+    script.includes(
+      'pendingConfirm || standalonePreviewActive || localOriginalQueue',
+    ),
+    'the original-file queue must not show a transfer bar before Fertig',
   );
   assert.match(
     html,
@@ -486,7 +489,22 @@ export function disposeDocumentRecognizer() { return Promise.resolve(); }
   const fileCaptureStubUrl = `data:text/javascript;base64,${Buffer.from(`
 export async function pickPhoneFiles() { return null; }
 export async function preloadPhoneFileRenderer() {}
-export async function renderPhoneFile() { throw new Error('not used'); }
+export async function readOriginalPhoneFile(file) {
+  return {
+    bytes: new Uint8Array(await file.arrayBuffer()),
+    mime: file.type,
+    fileName: file.name,
+  };
+}
+export async function renderPhoneFile(file, options) {
+  const bytes = Uint8Array.from([255, 216, 255, 217]);
+  return {
+    blob: new Blob([bytes], { type: 'image/jpeg' }),
+    bytes,
+    width: options.outputWidth,
+    height: Math.round(options.outputWidth / options.aspectRatio),
+  };
+}
 `).toString('base64')}`;
   const relayClientUrl = new URL('relay-client.js', directory).href;
   const documentDetectorUrl = new URL('document-detector.js', directory).href;
@@ -580,6 +598,7 @@ export {
   chooseWizardDocumentFile,
   chooseWizardFileUpload,
   chooseWizardMediaFile,
+  applyWizardFile,
   applyWizardCameraPhoto,
   prepareWizardCameraPhoto,
   callScannerRelay,
@@ -656,6 +675,7 @@ export function prepareDashboardLifecycleTest() {
   selectionLocked = false;
   selectedDocumentIds.clear();
   clearQueuedDocumentCaptures();
+  clearCompletedCapturePreviews();
   completedSlots.clear();
   deferredDocumentIds.clear();
   alreadyAvailableDocumentIds.clear();
@@ -721,6 +741,7 @@ export function prepareHiringWizardTest(version, index, slots = []) {
   wizardIndex = index;
   selectedDocumentIds.clear();
   clearQueuedDocumentCaptures();
+  clearCompletedCapturePreviews();
   completedSlots.clear();
   deferredDocumentIds.clear();
   alreadyAvailableDocumentIds.clear();
@@ -759,11 +780,21 @@ export function finishChromeState() {
 export function completedPreviewCountForTest() {
   return completedCapturePreviews.size;
 }
+export function completedPreviewForTest(slot) {
+  return completedCapturePreviews.get(slot);
+}
 export function queuedDocumentCaptureStateForTest() {
-  return [...queuedDocumentCaptures].map(([slot, prepared]) => ({
+  return [...queuedDocumentCaptures].map(([slot, capture]) => ({
     slot,
-    chunks: prepared.chunks?.slice() ?? null,
-    bytes: Array.from(prepared.payload ?? prepared.ciphertext ?? []),
+    chunks: (capture.prepared ?? capture).chunks?.slice() ?? null,
+    bytes: Array.from(
+      capture.prepared?.payload ??
+        capture.prepared?.ciphertext ??
+        capture.payload ??
+        capture.ciphertext ??
+        capture.previewBytes ??
+        [],
+    ),
   }));
 }
 export function setResumableUploadSupportedForTest(value) {
@@ -1326,6 +1357,7 @@ export {
       preparedCaptureCalls.push({
         ...options,
         jpegBytes: options.jpegBytes?.slice(),
+        originalBytes: options.originalBytes?.slice(),
       });
       if (failNextCapturePreparation) {
         failNextCapturePreparation = false;
@@ -3105,50 +3137,21 @@ export {
       documentId: 'bank-card',
       targetSlot: 'bank-card',
     });
-    assert.equal(preparedCaptureCalls.length, 1);
-    assert.equal(preparedCaptureCalls[0].side, 'bank-proof');
-    assert.equal(preparedCaptureCalls[0].includeChunks, false);
-    assert.deepEqual(
-      Array.from(preparedCaptureCalls[0].jpegBytes),
-      [0xff, 0xd8, 0xff, 0xd9],
+    assert.equal(
+      preparedCaptureCalls.length,
+      0,
+      'the original File is read and packed only after Fertig',
     );
     assert.equal(
       transferredPayloads.length,
       0,
-      'review only stores the relay payload locally',
+      'review keeps the original File locally',
     );
     assert.deepEqual(scanner.queuedDocumentCaptureStateForTest(), [
-      { slot: 'bank-proof', chunks: null, bytes: [0xaa, 0xbb, 0xcc] },
+      { slot: 'bank-proof', chunks: null, bytes: [0xff, 0xd8, 0xff, 0xd9] },
     ]);
     assert.equal(scanner.documentLifecycleState().state, 'dashboard');
-
-    // A failed relay-payload preparation wipes its input. Retrying must
-    // prepare fresh photo bytes instead of reusing the wiped prewarm buffer.
-    scanner.prepareHiringWizardTest(10, 3);
-    const callsBeforeFailedPreparation = nativePhotoCalls.length;
-    cameraInput.files = [bankPhoto];
-    cameraInput.value = 'bankkarte.jpg';
-    cameraInput.dispatchEvent({ type: 'change' });
-    assert.equal(
-      await waitUntil(
-        () => nativePhotoCalls.length === callsBeforeFailedPreparation + 1,
-      ),
-      true,
-    );
-    element('consent').checked = true;
-    scanner.updateReviewControls();
-    failNextCapturePreparation = true;
     const transfersBeforeRetry = transferredPayloads.length;
-    await scanner.useCapture();
-    assert.equal(scanner.reviewControlsState().reviewHidden, false);
-    assert.equal(transferredPayloads.length, transfersBeforeRetry);
-    const callsBeforeRetry = nativePhotoCalls.length;
-    await scanner.useCapture();
-    assert.equal(nativePhotoCalls.length, callsBeforeRetry + 1);
-    assert.equal(transferredPayloads.length, transfersBeforeRetry);
-    assert.deepEqual(scanner.queuedDocumentCaptureStateForTest(), [
-      { slot: 'bank-proof', chunks: null, bytes: [0xaa, 0xbb, 0xcc] },
-    ]);
 
     // A discarded photo must wipe its locally prepared upload copy even if
     // the preparation was still running when the applicant tapped retake.
@@ -3181,6 +3184,7 @@ export {
     scanner.prepareHiringWizardTest(10, 3);
     nativePhotoPreparedSlot = null;
     const transfersBeforeQueuedFinish = transferredPayloads.length;
+    const preparedBeforeQueuedFinish = preparedCaptureCalls.length;
     const confirmationsBeforeQueuedFinish = confirmations;
     cameraInput.files = [bankPhoto];
     cameraInput.value = 'bankkarte.jpg';
@@ -3193,7 +3197,7 @@ export {
       'registration-certificate',
     );
     assert.deepEqual(scanner.queuedDocumentCaptureStateForTest(), [
-      { slot: 'bank-card', chunks: null, bytes: [0xaa, 0xbb, 0xcc] },
+      { slot: 'bank-card', chunks: null, bytes: [0xff, 0xd8, 0xff, 0xd9] },
     ]);
 
     cameraInput.files = [bankPhoto];
@@ -3203,11 +3207,11 @@ export {
     scanner.updateReviewControls();
     await scanner.useCapture();
     assert.deepEqual(scanner.queuedDocumentCaptureStateForTest(), [
-      { slot: 'bank-card', chunks: null, bytes: [0xaa, 0xbb, 0xcc] },
+      { slot: 'bank-card', chunks: null, bytes: [0xff, 0xd8, 0xff, 0xd9] },
       {
         slot: 'registration-certificate-000001',
         chunks: null,
-        bytes: [0xaa, 0xbb, 0xcc],
+        bytes: [0xff, 0xd8, 0xff, 0xd9],
       },
     ]);
     assert.equal(transferredPayloads.length, transfersBeforeQueuedFinish);
@@ -3252,6 +3256,15 @@ export {
       'resumable transfers start in parallel',
     );
     assert.equal(confirmations, confirmationsBeforeQueuedFinish);
+    assert.equal(preparedCaptureCalls.length, preparedBeforeQueuedFinish + 2);
+    for (const capture of preparedCaptureCalls.slice(preparedBeforeQueuedFinish)) {
+      assert.equal(capture.originalMime, 'image/jpeg');
+      assert.equal(capture.fileName, 'bankkarte.jpg');
+      assert.deepEqual(
+        Array.from(capture.originalBytes),
+        [0xff, 0xd8, 0xff, 0xd9],
+      );
+    }
     assert.equal(scanner.documentLifecycleState().state, 'dashboard');
     assert.equal(scanner.documentLifecycleState().pendingConfirm, false);
     assert.deepEqual(
@@ -3297,9 +3310,47 @@ export {
       [0, 0, 0],
     );
 
-    // Controlled detection may route a tall bank document to bank-proof.
-    // The relay JPEG keeps the entire camera frame in both routing cases.
     scanner.prepareHiringWizardTest(10, 3);
+    const uploadedImageInput = element('wizard-file-input');
+    uploadedImageInput.files = [bankPhoto];
+    uploadedImageInput.value = 'bankkarte.jpg';
+    await scanner.applyWizardFile(uploadedImageInput);
+    assert.strictEqual(
+      scanner.reviewControlsState().previewBlob,
+      bankPhoto,
+      'uploaded images are reviewed from their original File',
+    );
+
+    scanner.prepareHiringWizardTest(10, 3);
+    const pdfFile = new File(
+      [new TextEncoder().encode('%PDF-1.7\nTest\n%%EOF')],
+      'bankbeleg.pdf',
+      { type: 'application/pdf' },
+    );
+    uploadedImageInput.files = [pdfFile];
+    uploadedImageInput.value = 'bankbeleg.pdf';
+    await scanner.applyWizardFile(uploadedImageInput);
+    assert.notStrictEqual(
+      scanner.reviewControlsState().previewBlob,
+      pdfFile,
+      'a PDF needs an image preview in the existing review',
+    );
+    element('consent').checked = true;
+    scanner.updateReviewControls();
+    await scanner.useCapture();
+    const pdfSlot = scanner.queuedDocumentCaptureStateForTest()[0]?.slot;
+    const pdfPreview = scanner.completedPreviewForTest(pdfSlot);
+    assert.ok(pdfPreview.originalPdfUrl);
+    assert.deepEqual(
+      new Uint8Array(await resolveObjectURL(pdfPreview.originalPdfUrl).arrayBuffer()),
+      new Uint8Array(await pdfFile.arrayBuffer()),
+      'the document title retains the full original PDF',
+    );
+
+    // The native camera photo uses its chosen slot without another document
+    // detection pass. The original File is kept separately from this preview.
+    scanner.prepareHiringWizardTest(10, 3);
+    const detectionCallsBeforeNativePreview = stillDetectionCalls.length;
     const photoCanvases = [];
     canvasFactoryHook = () => {
       const operations = [];
@@ -3368,28 +3419,9 @@ export {
       bankDefinition,
       'bank-card',
     );
-    assert.equal(routedBankPhoto.slot, 'bank-proof');
-    assert.equal(routedBankPhoto.sourceWidth, 1600);
-    assert.equal(routedBankPhoto.sourceHeight, 1200);
-    assert.equal(photoCanvases.length, 1);
-    assert.deepEqual(
-      photoCanvases[0].operations.find((op) => op.encode)?.encode,
-      {
-        type: 'image/jpeg',
-        quality: 0.88,
-      },
-    );
-    assert.deepEqual(
-      photoCanvases[0].operations.find((op) => op.draw)?.draw.slice(1, 5),
-      [0, 0, 1600, 1200],
-    );
-    assert.ok(
-      !photoCanvases[0].operations.some(
-        (op) =>
-          typeof op === 'string' &&
-          /clip|transform|getImageData|putImageData/.test(op),
-      ),
-    );
+    assert.equal(routedBankPhoto.slot, 'bank-card');
+    assert.equal(routedBankPhoto.sourceWidth, 1800);
+    assert.equal(photoCanvases.length, 0);
     routedBankPhoto.bytes.fill(0);
 
     photoCanvases.length = 0;
@@ -3400,20 +3432,9 @@ export {
       'bank-card',
     );
     assert.equal(uncroppedBankPhoto.slot, 'bank-card');
-    assert.equal(photoCanvases.length, 1);
-    assert.deepEqual(
-      photoCanvases[0].operations.find((op) => op.draw)?.draw.slice(1, 5),
-      [0, 0, 1600, 1200],
-    );
-    assert.ok(
-      !photoCanvases[0].operations.some(
-        (op) =>
-          typeof op === 'string' &&
-          /clip|transform|getImageData|putImageData/.test(op),
-      ),
-    );
-    assert.equal(stillDetectionCalls.length, 2);
-    assert.equal(closedBitmaps, 2);
+    assert.equal(photoCanvases.length, 0);
+    assert.equal(stillDetectionCalls.length, detectionCallsBeforeNativePreview);
+    assert.equal(closedBitmaps, 0);
     uncroppedBankPhoto.bytes.fill(0);
     canvasFactoryHook = null;
 
@@ -3514,6 +3535,7 @@ test('simplified identity capture shows front and back, then uploads only on "Ab
 export function validatePhoneFile() {}
 export async function pickPhoneFiles() { return null; }
 export async function preloadPhoneFileRenderer() {}
+export async function readOriginalPhoneFile() { throw new Error('not used'); }
 export async function renderPhoneFile(file, options) {
   globalThis.__identityRenderCalls.push({ name: file.name, ...options });
   const bytes = new Uint8Array([255, 216, 1, 2, 3, 255, 217]);
@@ -3947,7 +3969,7 @@ test('an outdated cached page reloads once under a fresh URL and keeps the QR fr
   const stub = (code) =>
     `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
   const emptyModule = stub(
-    'export const IDENTITY_ONLY_DOCUMENT_SET_VERSION = 5; export function renderPhoneFile() {} export function pickPhoneFiles() {} export function preloadPhoneFileRenderer() {}',
+    'export const IDENTITY_ONLY_DOCUMENT_SET_VERSION = 5; export function renderPhoneFile() {} export function pickPhoneFiles() {} export function preloadPhoneFileRenderer() {} export function readOriginalPhoneFile() {}',
   );
   const instrumented = source
     .replace(
@@ -4058,6 +4080,24 @@ test('index.html and scanner.js carry the same page version for the stale-cache 
       script,
       new RegExp(`from '\\./${module.replace('.', '\\.')}\\?v=${version}';`),
     );
+  }
+});
+
+test('scanner browser policies do not block new upload or preview hosts', async () => {
+  const [html, hostingSource] = await Promise.all([
+    readFile(new URL('index.html', directory), 'utf8'),
+    readFile(new URL('firebase.json', directory), 'utf8'),
+  ]);
+  const pagePolicy = html.match(
+    /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/,
+  )?.[1];
+  const hostingPolicy = JSON.parse(hostingSource)
+    .hosting.headers.flatMap(({ headers }) => headers)
+    .find(({ key }) => key === 'Content-Security-Policy')?.value;
+  for (const policy of [pagePolicy, hostingPolicy]) {
+    assert.ok(policy);
+    assert.match(policy, /(?:^|;)\s*connect-src \*(?:;|$)/);
+    assert.match(policy, /(?:^|;)\s*img-src \* blob: data:(?:;|$)/);
   }
 });
 

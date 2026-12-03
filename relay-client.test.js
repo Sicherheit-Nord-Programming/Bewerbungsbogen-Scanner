@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import { test } from 'node:test';
 
 import {
@@ -70,6 +71,112 @@ test('direct Drive upload resumes after a lost response at the confirmed offset'
   assert.deepEqual([...calls[2].body], [4, 5, 6]);
 });
 
+test('large Drive upload sends aligned chunks until the final partial chunk', async () => {
+  const chunkBytes = 256 * 1024;
+  const fullChunks = 5;
+  const bytes = new Uint8Array(chunkBytes * fullChunks + 17);
+  const calls = [];
+  const progress = [];
+  await uploadResumablePayload(DRIVE_UPLOAD_URL, bytes, {
+    chunkBytes,
+    onProgress: (confirmed, total) => progress.push([confirmed, total]),
+    fetchImpl: async (_url, options) => {
+      calls.push(options);
+      if (calls.length <= fullChunks) {
+        return new Response(null, {
+          status: 308,
+          headers: { Range: `bytes=0-${calls.length * chunkBytes - 1}` },
+        });
+      }
+      return new Response('{}', { status: 201 });
+    },
+  });
+  assert.deepEqual(
+    calls.map(({ headers, body }) => [headers['Content-Range'], body.length]),
+    [
+      ...Array.from({ length: fullChunks }, (_value, index) => [
+        `bytes ${index * chunkBytes}-${(index + 1) * chunkBytes - 1}/${bytes.length}`,
+        chunkBytes,
+      ]),
+      [`bytes ${fullChunks * chunkBytes}-${bytes.length - 1}/${bytes.length}`, 17],
+    ],
+  );
+  assert.deepEqual(
+    progress,
+    [
+      ...Array.from({ length: fullChunks + 1 }, (_value, index) => [
+        index * chunkBytes,
+        bytes.length,
+      ]),
+      [bytes.length, bytes.length],
+    ],
+  );
+});
+
+test('real Fetch returns Drive 308 acknowledgements to the resumable client', async (t) => {
+  const chunkBytes = 256 * 1024;
+  const bytes = new Uint8Array(chunkBytes + 7);
+  const received = [];
+  const server = createServer(async (request, response) => {
+    const body = [];
+    for await (const chunk of request) body.push(chunk);
+    received.push({
+      range: request.headers['content-range'],
+      length: Buffer.concat(body).length,
+    });
+    if (received.length === 1) {
+      response.writeHead(308, { Range: `bytes=0-${chunkBytes - 1}` });
+    } else {
+      response.writeHead(200);
+    }
+    response.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const localUrl = `http://127.0.0.1:${server.address().port}/upload`;
+  await uploadResumablePayload(DRIVE_UPLOAD_URL, bytes, {
+    chunkBytes,
+    fetchImpl: (_url, init) => fetch(localUrl, init),
+  });
+  assert.deepEqual(received, [
+    { range: `bytes 0-${chunkBytes - 1}/${bytes.length}`, length: chunkBytes },
+    { range: `bytes ${chunkBytes}-${bytes.length - 1}/${bytes.length}`, length: 7 },
+  ]);
+});
+
+test('chunked Drive upload resumes at the confirmed byte after an interrupted PUT', async () => {
+  const chunkBytes = 256 * 1024;
+  const bytes = new Uint8Array(chunkBytes * 2 + 5);
+  const calls = [];
+  await uploadResumablePayload(DRIVE_UPLOAD_URL, bytes, {
+    chunkBytes,
+    fetchImpl: async (_url, options) => {
+      calls.push(options);
+      if (calls.length === 1) throw new TypeError('network interrupted');
+      if (calls.length === 2) {
+        return new Response(null, {
+          status: 308,
+          headers: { Range: `bytes=0-${chunkBytes / 2 - 1}` },
+        });
+      }
+      if (calls.length === 3) {
+        return new Response(null, {
+          status: 308,
+          headers: { Range: `bytes=0-${chunkBytes + chunkBytes / 2 - 1}` },
+        });
+      }
+      return new Response('{}', { status: 200 });
+    },
+  });
+  assert.equal(calls[1].headers['Content-Range'], `bytes */${bytes.length}`);
+  assert.equal(
+    calls[2].headers['Content-Range'],
+    `bytes ${chunkBytes / 2}-${chunkBytes + chunkBytes / 2 - 1}/${bytes.length}`,
+  );
+  assert.equal(calls[2].body.length, chunkBytes);
+  assert.equal(calls[3].body.length, chunkBytes / 2 + 5);
+});
+
 test('direct Drive upload rejects a different host before sending bytes', async () => {
   let called = false;
   await assert.rejects(
@@ -106,6 +213,47 @@ test('a queued capture retains raw bytes and materializes legacy chunks only on 
   assert.equal(ensureCaptureChunks(prepared).length, expectedChunks);
   disposePreparedCapture(prepared);
   assert.ok(prepared.payload.every((byte) => byte === 0));
+});
+
+test('schema 4 sends portrait ID image bytes unchanged after its separate JPEG preview', async () => {
+  const preview = Uint8Array.from([0xff, 0xd8, 0x31, 0x32, 0xff, 0xd9]);
+  const original = Uint8Array.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x77, 0x88, 0x99,
+  ]);
+  const expectedOriginal = original.slice();
+  const prepared = await preparePlainCapture({
+    sessionId: SESSION_ID,
+    phoneSession: 'phone',
+    side: 'identity-document-000001',
+    protocolVersion: '2',
+    jpegBytes: preview,
+    originalBytes: original,
+    originalMime: 'image/png',
+    fileName: 'hochformat-ausweis.png',
+    width: 900,
+    height: 1200,
+    includeChunks: false,
+  });
+  const headerLength = new DataView(prepared.payload.buffer).getUint32(0, false);
+  const header = JSON.parse(
+    new TextDecoder().decode(prepared.payload.subarray(4, 4 + headerLength)),
+  );
+  assert.equal(header.schemaVersion, 4);
+  assert.equal(header.mime, 'image/png');
+  assert.equal(header.fileName, 'hochformat-ausweis.png');
+  assert.equal(header.previewBytes, 6);
+  assert.equal(header.originalBytes, expectedOriginal.length);
+  assert.deepEqual([header.width, header.height], [900, 1200]);
+  assert.deepEqual(
+    prepared.payload.subarray(
+      4 + headerLength + header.previewBytes,
+      4 + headerLength + header.previewBytes + header.originalBytes,
+    ),
+    expectedOriginal,
+  );
+  assert.ok(original.every((byte) => byte === 0));
+  assert.ok(preview.every((byte) => byte === 0));
+  disposePreparedCapture(prepared);
 });
 
 test('compact QR derives the static station and pairing key without retaining the code', async () => {

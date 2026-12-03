@@ -1,5 +1,8 @@
 const CHUNK_CHARACTERS = 64 * 1024;
+const DRIVE_UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
+const DRIVE_UPLOAD_CHUNK_ALIGNMENT = 256 * 1024;
 const MAX_CAPTURE_BYTES = 8 * 1024 * 1024;
+const MAX_ORIGINAL_CAPTURE_BYTES = 34 * 1024 * 1024;
 const CONSENT_VERSION = 'id-copy-consent-de-v1';
 export const PLAIN_CAPTURE_TRANSPORT = 'plain-v1';
 export const PLAIN_CAPTURE_IV_BASE64URL = 'U04tUExBSU4tVjEh';
@@ -297,7 +300,9 @@ async function driveUploadRequest(
       mode: 'cors',
       credentials: 'omit',
       cache: 'no-store',
-      redirect: 'error',
+      // Drive uses HTTP 308 as a successful chunk acknowledgement. Fetch
+      // rejects that response with redirect: 'error', even without Location.
+      redirect: 'follow',
       referrerPolicy: 'no-referrer',
       headers,
       ...(body === null ? {} : { body }),
@@ -317,6 +322,8 @@ export async function uploadResumablePayload(
     timeoutMs = 180_000,
     maxAttempts = 4,
     shouldContinue = () => true,
+    chunkBytes = DRIVE_UPLOAD_CHUNK_BYTES,
+    onProgress = () => {},
   } = {},
 ) {
   const safeUrl = checkedDriveUploadUrl(uploadUrl);
@@ -330,30 +337,45 @@ export async function uploadResumablePayload(
   ) {
     throw new TypeError('Die Zahl der Upload-Versuche ist ungültig.');
   }
-  let offset = 0;
-  for (
-    let attempt = 0;
-    attempt < maxAttempts && shouldContinue();
-    attempt += 1
+  if (
+    !Number.isSafeInteger(chunkBytes) ||
+    chunkBytes < DRIVE_UPLOAD_CHUNK_ALIGNMENT ||
+    chunkBytes % DRIVE_UPLOAD_CHUNK_ALIGNMENT !== 0 ||
+    typeof onProgress !== 'function'
   ) {
+    throw new TypeError('Die Upload-Stückgröße ist ungültig.');
+  }
+  let offset = 0;
+  let failures = 0;
+  onProgress(0, bytes.length);
+  while (offset < bytes.length && failures < maxAttempts && shouldContinue()) {
+    const end = Math.min(offset + chunkBytes, bytes.length);
     try {
       const response = await driveUploadRequest(
         safeUrl,
         {
           'Content-Type': 'application/octet-stream',
-          ...(offset > 0
+          ...(bytes.length > chunkBytes || offset > 0
             ? {
-                'Content-Range': `bytes ${offset}-${bytes.length - 1}/${bytes.length}`,
+                'Content-Range': `bytes ${offset}-${end - 1}/${bytes.length}`,
               }
             : {}),
         },
-        bytes.subarray(offset),
+        bytes.subarray(offset, end),
         { fetchImpl, timeoutMs },
       );
-      if (response.ok) return;
+      if (response.status === 200 || response.status === 201) {
+        onProgress(bytes.length, bytes.length);
+        return;
+      }
       if (response.status === 308) {
-        offset = uploadedOffset(response, bytes.length);
-        continue;
+        const confirmed = uploadedOffset(response, bytes.length);
+        if (confirmed > offset) {
+          offset = confirmed;
+          failures = 0;
+          onProgress(offset, bytes.length);
+          continue;
+        }
       }
       if (response.status === 404 || response.status === 410) {
         throw new RelayError(
@@ -362,7 +384,11 @@ export async function uploadResumablePayload(
           'upload-session-expired',
         );
       }
-      if (response.status < 500 && response.status !== 429) {
+      if (
+        response.status !== 308 &&
+        response.status < 500 &&
+        response.status !== 429
+      ) {
         throw new RelayError(
           'Die Aufnahme konnte nicht hochgeladen werden.',
           false,
@@ -380,9 +406,20 @@ export async function uploadResumablePayload(
         null,
         { fetchImpl, timeoutMs },
       );
-      if (status.ok) return;
+      if (status.status === 200 || status.status === 201) {
+        onProgress(bytes.length, bytes.length);
+        return;
+      }
       if (status.status === 308) {
-        offset = uploadedOffset(status, bytes.length);
+        const confirmed = uploadedOffset(status, bytes.length);
+        if (confirmed > offset) {
+          offset = confirmed;
+          failures = 0;
+          onProgress(offset, bytes.length);
+        } else {
+          offset = confirmed;
+          failures += 1;
+        }
         continue;
       }
       if (status.status === 404 || status.status === 410) {
@@ -402,6 +439,7 @@ export async function uploadResumablePayload(
     } catch (error) {
       if (error instanceof RelayError) throw error;
     }
+    failures += 1;
   }
   throw new RelayError(
     'Die Verbindung wurde unterbrochen. Bitte bei „Fertig“ erneut versuchen.',
@@ -729,6 +767,9 @@ function createCaptureContainer({
   protocolVersion,
   jpegBytes,
   pdfBytes,
+  originalBytes,
+  originalMime,
+  fileName,
   width,
   height,
   capturedAt,
@@ -743,14 +784,47 @@ function createCaptureContainer({
     jpegBytes.fill(0);
     throw new TypeError('PDF ist für dieses Dokument nicht erlaubt.');
   }
-  const schemaVersion = pdfBytes ? 3 : Number(protocolVersion);
+  if (originalBytes != null && !(originalBytes instanceof Uint8Array)) {
+    jpegBytes.fill(0);
+    throw new TypeError('Die Originaldatei ist unvollständig.');
+  }
+  if (originalBytes && (protocolVersion !== '2' || pdfBytes)) {
+    originalBytes.fill(0);
+    jpegBytes.fill(0);
+    throw new TypeError('Das Originalformat ist für diesen Scan ungültig.');
+  }
+  if (
+    originalBytes &&
+    (originalBytes.length < 1 ||
+      typeof originalMime !== 'string' ||
+      typeof fileName !== 'string' ||
+      fileName.length < 1 ||
+      fileName.length > 255)
+  ) {
+    originalBytes?.fill(0);
+    jpegBytes.fill(0);
+    throw new TypeError('Die Originaldatei ist unvollständig.');
+  }
+  const schemaVersion = originalBytes ? 4 : pdfBytes ? 3 : Number(protocolVersion);
   const header = new TextEncoder().encode(
     JSON.stringify({
       schemaVersion,
       sessionId,
       side,
-      mime: pdfBytes ? 'application/pdf' : 'image/jpeg',
-      ...(pdfBytes ? { previewBytes: jpegBytes.length } : {}),
+      mime: originalBytes
+        ? originalMime
+        : pdfBytes
+          ? 'application/pdf'
+          : 'image/jpeg',
+      ...(originalBytes
+        ? {
+            fileName,
+            originalBytes: originalBytes.length,
+            previewBytes: jpegBytes.length,
+          }
+        : pdfBytes
+          ? { previewBytes: jpegBytes.length }
+          : {}),
       width,
       height,
       capturedAt,
@@ -758,12 +832,17 @@ function createCaptureContainer({
     }),
   );
   const container = new Uint8Array(
-    4 + header.length + jpegBytes.length + (pdfBytes?.length || 0),
+    4 +
+      header.length +
+      jpegBytes.length +
+      (originalBytes?.length || pdfBytes?.length || 0),
   );
   new DataView(container.buffer).setUint32(0, header.length, false);
   container.set(header, 4);
   container.set(jpegBytes, 4 + header.length);
-  if (pdfBytes) {
+  if (originalBytes) {
+    container.set(originalBytes, 4 + header.length + jpegBytes.length);
+  } else if (pdfBytes) {
     container.set(pdfBytes, 4 + header.length + jpegBytes.length);
   }
   return { container, header };
@@ -806,6 +885,9 @@ export async function preparePlainCapture({
   protocolVersion = '1',
   jpegBytes,
   pdfBytes = null,
+  originalBytes = null,
+  originalMime = null,
+  fileName = null,
   width,
   height,
   capturedAt = new Date().toISOString(),
@@ -818,13 +900,19 @@ export async function preparePlainCapture({
     protocolVersion,
     jpegBytes,
     pdfBytes,
+    originalBytes,
+    originalMime,
+    fileName,
     width,
     height,
     capturedAt,
   });
   let digest;
   try {
-    if (container.length > MAX_CAPTURE_BYTES) {
+    if (
+      container.length >
+      (originalBytes ? MAX_ORIGINAL_CAPTURE_BYTES : MAX_CAPTURE_BYTES)
+    ) {
       throw new Error(
         'Die Aufnahme ist zu groß. Bitte das Dokument etwas näher aufnehmen.',
       );
@@ -858,6 +946,7 @@ export async function preparePlainCapture({
     header.fill(0);
     jpegBytes.fill(0);
     pdfBytes?.fill(0);
+    originalBytes?.fill(0);
     digest?.fill(0);
   }
 }
@@ -870,6 +959,9 @@ export async function prepareEncryptedCapture({
   protocolVersion = '1',
   jpegBytes,
   pdfBytes = null,
+  originalBytes = null,
+  originalMime = null,
+  fileName = null,
   width,
   height,
   capturedAt = new Date().toISOString(),
@@ -883,6 +975,9 @@ export async function prepareEncryptedCapture({
     protocolVersion,
     jpegBytes,
     pdfBytes,
+    originalBytes,
+    originalMime,
+    fileName,
     width,
     height,
     capturedAt,
@@ -911,7 +1006,10 @@ export async function prepareEncryptedCapture({
         plain,
       ),
     );
-    if (ciphertext.length > MAX_CAPTURE_BYTES) {
+    if (
+      ciphertext.length >
+      (originalBytes ? MAX_ORIGINAL_CAPTURE_BYTES : MAX_CAPTURE_BYTES)
+    ) {
       ciphertext.fill(0);
       throw new Error(
         'Die Aufnahme ist zu groß. Bitte den Ausweis etwas näher aufnehmen.',
@@ -942,6 +1040,7 @@ export async function prepareEncryptedCapture({
     header.fill(0);
     jpegBytes.fill(0);
     pdfBytes?.fill(0);
+    originalBytes?.fill(0);
     aad.fill(0);
     iv.fill(0);
     if (digest) digest.fill(0);

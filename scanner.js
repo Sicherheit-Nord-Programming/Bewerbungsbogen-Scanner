@@ -44,12 +44,12 @@ import {
   relayPageBackground,
   relayPageLayout,
   scannerDocumentsForSession,
-} from './scanner-core.js?v=20261203-final-upload-v45';
+} from './scanner-core.js?v=20261203-original-files-v47';
 import {
   cancelDocumentRecognition,
   disposeDocumentRecognizer,
   recognizeDocumentCanvas,
-} from './document-recognizer.js?v=20261203-final-upload-v45';
+} from './document-recognizer.js?v=20261203-original-files-v47';
 import {
   callRelayWithRecovery,
   createPhoneSession,
@@ -68,18 +68,19 @@ import {
   uploadChunksWithBatchFallback,
   uploadResumablePayload,
   waitForStaticSession,
-} from './relay-client.js?v=20261203-final-upload-v45';
+} from './relay-client.js?v=20261203-original-files-v47';
 
 import {
   pickPhoneFiles,
   preloadPhoneFileRenderer,
+  readOriginalPhoneFile,
   renderPhoneFile,
-} from './file-capture.js?v=20261203-final-upload-v45';
+} from './file-capture.js?v=20261203-original-files-v47';
 import {
   detectDocument,
   quadAspect,
   quadSize,
-} from './document-detector.js?v=20261203-final-upload-v45';
+} from './document-detector.js?v=20261203-original-files-v47';
 import {
   applyDocumentCornerOffsets,
   createDocumentAutoCaptureState,
@@ -92,7 +93,7 @@ import {
   namedDocumentQuad,
   scaleDocumentQuad,
   updateDocumentAutoCaptureState,
-} from './document-scanner-controller.js?v=20261203-final-upload-v45';
+} from './document-scanner-controller.js?v=20261203-original-files-v47';
 
 // The QR code opens "/". A browser may still hold an older cached copy of
 // that page, which then loads this newer script (Firebase serves the current
@@ -100,7 +101,7 @@ import {
 // elements, so the page reloads itself once under a fresh URL. The secure
 // fragment is re-attached; bootstrap-hash.js already moved it into memory.
 // index.html carries an element named after its exact version.
-const PAGE_VERSION = '20261203-final-upload-v45';
+const PAGE_VERSION = '20261203-original-files-v47';
 const FRESH_PAGE_PARAMETER = 'seite';
 const STANDALONE_PREVIEW_HOST =
   'sicherheit-nord-ausweisscan--scanner-test-a6dnfer6.web.app';
@@ -155,6 +156,8 @@ const AUTO_CAPTURE_HOLD_MS = 1_200;
 const MAX_CAPTURE_LONG_EDGE = 2_000;
 const NATIVE_PHOTO_UPLOAD_LONG_EDGE = 1_800;
 const NATIVE_PHOTO_JPEG_QUALITY = 0.88;
+const ORIGINAL_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
+const LEGACY_RELAY_MAX_BYTES = 8 * 1024 * 1024;
 const VIDEO_FALLBACK_MIN_LONG_EDGE = 640;
 const VIDEO_FALLBACK_MIN_SHORT_EDGE = 400;
 const VIDEO_FALLBACK_MIN_SHARPNESS = 12;
@@ -1648,15 +1651,27 @@ function clearRetryPayload() {
 }
 
 function clearQueuedDocumentCaptures() {
-  for (const prepared of queuedDocumentCaptures.values()) {
-    disposePreparedCapture(prepared);
+  for (const capture of queuedDocumentCaptures.values()) {
+    disposeQueuedDocumentCapture(capture);
   }
   queuedDocumentCaptures.clear();
+}
+
+function disposeQueuedDocumentCapture(capture) {
+  if (capture.originalFile) {
+    capture.previewBytes.fill(0);
+    disposePreparedCapture(capture.prepared);
+    capture.prepared = null;
+    capture.originalFile = null;
+  } else {
+    disposePreparedCapture(capture);
+  }
 }
 
 function clearCompletedCapturePreviews() {
   for (const preview of completedCapturePreviews.values()) {
     URL.revokeObjectURL(preview.url);
+    if (preview.originalPdfUrl) URL.revokeObjectURL(preview.originalPdfUrl);
   }
   completedCapturePreviews.clear();
   elements.documentPreviewGrid.replaceChildren();
@@ -1671,21 +1686,34 @@ function rememberCompletedCapturePreview(
   slot,
   {
     blob = acceptedCapture?.blob,
+    originalFile = null,
     width = acceptedCapture?.width,
     height = acceptedCapture?.height,
   } = {},
 ) {
   if (!(blob instanceof Blob)) return false;
   const previous = completedCapturePreviews.get(slot);
-  if (previous) URL.revokeObjectURL(previous.url);
+  if (previous) {
+    URL.revokeObjectURL(previous.url);
+    if (previous.originalPdfUrl) URL.revokeObjectURL(previous.originalPdfUrl);
+  }
+  let originalPdfUrl = null;
   try {
+    originalPdfUrl =
+      originalFile instanceof Blob &&
+      (originalFile.type === 'application/pdf' ||
+        /\.pdf$/iu.test(originalFile.name || ''))
+        ? URL.createObjectURL(originalFile)
+        : null;
     completedCapturePreviews.set(slot, {
       url: URL.createObjectURL(blob),
+      originalPdfUrl,
       width,
       height,
     });
     return true;
   } catch {
+    if (originalPdfUrl) URL.revokeObjectURL(originalPdfUrl);
     completedCapturePreviews.delete(slot);
     return false;
   }
@@ -2026,7 +2054,7 @@ function ensureDocumentDetectorWorker() {
   try {
     const worker = new Worker(
       new URL(
-        './document-scanner-worker.js?v=20261203-final-upload-v45',
+        './document-scanner-worker.js?v=20261203-original-files-v47',
         import.meta.url,
       ),
     );
@@ -2672,7 +2700,7 @@ function showCaptureReview(result, consentCopy) {
   const originalPhoto = result.originalPhotoFile instanceof Blob;
   elements.preview.parentElement.classList.toggle(
     'is-original-photo',
-    originalPhoto,
+    originalPhoto || result.originalFile instanceof Blob,
   );
   elements.reviewTitle.textContent = reviewDocumentTitle();
   elements.consentLabel.textContent = standalonePreviewActive
@@ -3163,6 +3191,13 @@ function openReviewPreview() {
 function openExpandedDocumentPreview(documentDefinition, slot, focusTarget) {
   const preview = completedCapturePreviews.get(slot);
   if (!preview) return;
+  if (preview.originalPdfUrl) {
+    const opened = window.open?.(preview.originalPdfUrl, '_blank');
+    if (opened) {
+      opened.opener = null;
+      return;
+    }
+  }
   expandedPreviewFocusTarget = focusTarget;
   elements.imagePreviewTitle.textContent = documentDefinition.title;
   elements.imagePreviewImage.src = preview.url;
@@ -3189,7 +3224,9 @@ function renderCompletedDocumentPreview(documentDefinition) {
     button.className = 'document-preview-thumbnail';
     button.setAttribute(
       'aria-label',
-      `${documentDefinition.title}, Bild ${index + 1} groß anzeigen`,
+      preview.originalPdfUrl
+        ? `${documentDefinition.title}, Original-PDF öffnen`
+        : `${documentDefinition.title}, Bild ${index + 1} groß anzeigen`,
     );
     const image = document.createElement('img');
     image.src = preview.url;
@@ -3468,11 +3505,29 @@ function validateWizardCameraPhoto(file) {
   }
 }
 
-// Keep the full camera photo. The relay still needs a bounded JPEG with the
-// page shape for this slot, so only scale and pad the local upload copy.
-// The review continues to show the untouched original photo.
+// Current hiring scans keep the native camera File for the final transfer.
+// This function prepares only the separate JPEG preview. Older document sets
+// still use their negotiated page shape.
 async function prepareWizardCameraPhoto(file, current, targetSlot) {
   validateWizardCameraPhoto(file);
+  if (documentSetVersion === HIRING_DOCUMENT_SET_VERSION) {
+    const preview = await renderPhoneFile(file, {
+      slot: targetSlot,
+      aspectRatio: profileForSlot(targetSlot).aspectRatio,
+      outputWidth: NATIVE_PHOTO_UPLOAD_LONG_EDGE,
+      preserveSourceAspect: true,
+      maxFileBytes: IDENTITY_CAPTURE_MAX_FILE_BYTES,
+      maxImagePixels: Number.MAX_SAFE_INTEGER,
+      maxPreviewBytes: ORIGINAL_PREVIEW_MAX_BYTES,
+    });
+    return {
+      ...preview,
+      slot: targetSlot,
+      sourceWidth: preview.width,
+      sourceHeight: preview.height,
+      singleSidedIdentityPage: false,
+    };
+  }
   let decoded;
   try {
     decoded = await imageSourceFromFile(file);
@@ -3600,6 +3655,7 @@ function applyWizardCameraPhoto(input) {
   const capture = {
     blob: file,
     originalPhotoFile: file,
+    originalFile: file,
     bytes: null,
     slot: targetSlot,
     fromFile: true,
@@ -3717,6 +3773,15 @@ async function applyWizardFile(input) {
       aspectRatio: targetProfile.aspectRatio,
       pageNumber: Math.max(1, current.slots.indexOf(targetSlot) + 1),
       sourceAspectRange: targetProfile.sourceAspectRange ?? null,
+      ...(documentSetVersion === HIRING_DOCUMENT_SET_VERSION
+        ? {
+            preserveSourceAspect: true,
+            outputWidth: NATIVE_PHOTO_UPLOAD_LONG_EDGE,
+            maxFileBytes: IDENTITY_CAPTURE_MAX_FILE_BYTES,
+            maxImagePixels: Number.MAX_SAFE_INTEGER,
+            maxPreviewBytes: ORIGINAL_PREVIEW_MAX_BYTES,
+          }
+        : {}),
     });
     if (sessionClosed) {
       result.bytes.fill(0);
@@ -3730,7 +3795,25 @@ async function applyWizardFile(input) {
     side = targetSlot;
     applyProfileVisuals();
     elements.dashboard.hidden = true;
-    showCaptureReview(result, wizardFileConsentCopy(targetSlot, result));
+    const isPdfUpload =
+      file.type === 'application/pdf' || /\.pdf$/iu.test(file.name || '');
+    const consentCopy = wizardFileConsentCopy(
+      targetSlot,
+      isPdfUpload && documentSetVersion === HIRING_DOCUMENT_SET_VERSION
+        ? { ...result, pdfBytes: result.pdfBytes ?? true }
+        : result,
+    );
+    if (documentSetVersion === HIRING_DOCUMENT_SET_VERSION) {
+      result.originalFile = file;
+      if (result.pdfBytes) {
+        result.pdfBytes.fill(0);
+        result.pdfBytes = null;
+      }
+      if (!isPdfUpload) {
+        result.blob = file;
+      }
+    }
+    showCaptureReview(result, consentCopy);
     result = null;
   } catch (error) {
     if (!sessionClosed)
@@ -4240,6 +4323,8 @@ async function transferPreparedPayload(
           try {
             await uploadResumablePayload(started.uploadUrl, rawBytes, {
               shouldContinue: () => !sessionClosed,
+              onProgress: (confirmedBytes, totalBytes) =>
+                ui.progress((confirmedBytes / totalBytes) * 90),
             });
           } catch (error) {
             if (
@@ -4336,6 +4421,13 @@ async function transferPreparedPayload(
       resumableUploadSupported = false;
       ui.progress(0);
     }
+  }
+  if (prepared.manifest.sizeBytes > LEGACY_RELAY_MAX_BYTES) {
+    throw new RelayError(
+      'Die direkte Dateiübertragung ist gerade nicht erreichbar. Bitte bei „Fertig“ erneut versuchen.',
+      true,
+      'upload-interrupted',
+    );
   }
   // The relay's chunk staging area accepts only one document at a time.
   // Several direct uploads may fail together, so serialize their fallback.
@@ -4490,6 +4582,28 @@ function prepareCapturePayload(options) {
   return prepareEncryptedCapture({ key: encryptionKey, ...captureOptions });
 }
 
+async function prepareQueuedOriginalCapture(capture) {
+  if (capture.prepared) return capture.prepared;
+  const original = await readOriginalPhoneFile(capture.originalFile);
+  try {
+    capture.prepared = await prepareCapturePayload({
+      sessionId,
+      phoneSession,
+      side: capture.side,
+      protocolVersion,
+      jpegBytes: capture.previewBytes.slice(),
+      originalBytes: original.bytes,
+      originalMime: original.mime,
+      fileName: original.fileName,
+      width: capture.width,
+      height: capture.height,
+    });
+    return capture.prepared;
+  } finally {
+    original.bytes.fill(0);
+  }
+}
+
 async function confirmCompletedSession() {
   const request = {
     sessionId,
@@ -4549,15 +4663,26 @@ async function useCapture() {
   updateReviewControls();
   // The bar is the only sign of life while the scan travels to the relay
   // (several seconds on mobile data); without it the screen looks frozen.
-  if (!pendingConfirm && !standalonePreviewActive) setProgress(0);
-  elements.uploadProgress.hidden = pendingConfirm || standalonePreviewActive;
+  const localOriginalQueue =
+    documentSetVersion === HIRING_DOCUMENT_SET_VERSION &&
+    protocolVersion === '2' &&
+    !isIdentityOnlySession() &&
+    Boolean(acceptedCapture?.originalFile);
+  if (!pendingConfirm && !standalonePreviewActive && !localOriginalQueue)
+    setProgress(0);
+  elements.uploadProgress.hidden =
+    pendingConfirm || standalonePreviewActive || localOriginalQueue;
   const transferStatus = acceptedCapture?.fromTypedNumber
     ? 'Nummer wird übertragen …'
     : acceptedCapture?.fromFile && !acceptedCapture?.originalPhotoFile
       ? 'Datei wird übertragen …'
       : 'Foto wird übertragen …';
   elements.reviewStatus.textContent =
-    pendingConfirm || standalonePreviewActive ? '' : transferStatus;
+    pendingConfirm || standalonePreviewActive
+      ? ''
+      : localOriginalQueue
+        ? 'Foto wird vorbereitet …'
+        : transferStatus;
   try {
     if (pendingConfirm) {
       if (standalonePreviewActive) {
@@ -4575,7 +4700,9 @@ async function useCapture() {
       if (acceptedCapture.originalPhotoFile) {
         elements.reviewStatus.textContent = standalonePreviewActive
           ? 'Foto wird lokal geprüft …'
-          : transferStatus;
+          : localOriginalQueue
+            ? 'Foto wird vorbereitet …'
+            : transferStatus;
         const preparation = acceptedCapture.photoPreparation;
         const { prepared: preparedPhoto, error: preparationError } = preparation
           ? await preparation
@@ -4616,6 +4743,32 @@ async function useCapture() {
         advanceAfterFinalizedDocumentSlot(finalizedSide);
         return;
       }
+      if (localOriginalQueue && acceptedCapture.originalFile) {
+        if (!acceptedCapture.bytes?.length) {
+          throw new Error('Die Vorschau konnte nicht vorbereitet werden.');
+        }
+        const capturedSide = side;
+        rememberCompletedCapturePreview(capturedSide, {
+          blob: acceptedCapture.blob,
+          originalFile: acceptedCapture.originalFile,
+          width: payloadWidth,
+          height: payloadHeight,
+        });
+        const previous = queuedDocumentCaptures.get(capturedSide);
+        if (previous) disposeQueuedDocumentCapture(previous);
+        queuedDocumentCaptures.set(capturedSide, {
+          side: capturedSide,
+          originalFile: acceptedCapture.originalFile,
+          previewBytes: acceptedCapture.bytes,
+          width: payloadWidth,
+          height: payloadHeight,
+          prepared: null,
+        });
+        acceptedCapture.bytes = null;
+        acceptedCapture.preparedPhoto = null;
+        advanceAfterFinalizedDocumentSlot(capturedSide);
+        return;
+      }
       localPreviewBlob =
         protocolVersion === '2' &&
         !isIdentityOnlySession() &&
@@ -4649,7 +4802,7 @@ async function useCapture() {
         height: payloadHeight,
       });
       const previous = queuedDocumentCaptures.get(capturedSide);
-      if (previous) disposePreparedCapture(previous);
+      if (previous) disposeQueuedDocumentCapture(previous);
       queuedDocumentCaptures.set(capturedSide, retryPayload);
       retryPayload = null;
       advanceAfterFinalizedDocumentSlot(capturedSide);
@@ -4802,10 +4955,13 @@ async function finishDocumentSession() {
     let uploadFailure = null;
     const uploadNext = async () => {
       while (nextQueueIndex < queued.length && !uploadFailure) {
-        const [queuedSide, prepared] = queued[nextQueueIndex++];
+        const [queuedSide, capture] = queued[nextQueueIndex++];
         elements.dashboardStatus.textContent =
           'Fotos und Dateien werden übertragen …';
         try {
+          const prepared = capture.originalFile
+            ? await prepareQueuedOriginalCapture(capture)
+            : capture;
           await transferPreparedPayload(
             prepared,
             {
@@ -4818,14 +4974,18 @@ async function finishDocumentSession() {
           );
           updateOverallProgress(queuedSide, 100);
           queuedDocumentCaptures.delete(queuedSide);
-          disposePreparedCapture(prepared);
+          disposeQueuedDocumentCapture(capture);
         } catch (error) {
           uploadFailure ??= error;
         }
       }
     };
+    const largestOriginal = Math.max(
+      0,
+      ...queued.map(([, capture]) => capture.originalFile?.size ?? 0),
+    );
     const concurrency = resumableUploadSupported
-      ? Math.min(3, queued.length)
+      ? Math.min(largestOriginal > LEGACY_RELAY_MAX_BYTES ? 1 : 2, queued.length)
       : 1;
     await Promise.all(Array.from({ length: concurrency }, () => uploadNext()));
     if (uploadFailure) throw uploadFailure;
@@ -4844,8 +5004,8 @@ async function finishDocumentSession() {
       return;
     }
     if (queuedDocumentCaptures.size) pendingConfirm = false;
-    for (const prepared of queuedDocumentCaptures.values()) {
-      releaseCaptureChunks(prepared);
+    for (const capture of queuedDocumentCaptures.values()) {
+      releaseCaptureChunks(capture.prepared ?? capture);
     }
     elements.dashboardStatus.textContent =
       error instanceof Error
