@@ -46,6 +46,15 @@
         ]
       },
       {
+        "source": "/info/betriebliche-altersvorsorge.pdf",
+        "headers": [
+          {
+            "key": "Content-Disposition",
+            "value": "attachment; filename=\"Betriebliche-Altersvorsorge.pdf\""
+          }
+        ]
+      },
+      {
         "source": "/ocr-v1/**",
         "headers": [
           {
