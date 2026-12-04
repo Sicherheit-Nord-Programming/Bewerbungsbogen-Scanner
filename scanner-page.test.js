@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { resolveObjectURL } from 'node:buffer';
-import { createHash } from 'node:crypto';
+import { createHash, webcrypto } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { preparePlainCapture } from './relay-client.js';
+import { scannerSupportsOriginalFileTransfer } from './scanner-core.js';
 
 const directory = new URL('./', import.meta.url);
 
@@ -1416,7 +1418,7 @@ export {
       location: {
         hostname: 'sicherheit-nord-ausweisscan.web.app',
         origin: 'https://sicherheit-nord-ausweisscan.web.app',
-        search: '',
+        search: '?scanner=47',
         hash: '',
         pathname: '/',
       },
@@ -4042,6 +4044,14 @@ test('an outdated cached page reloads once under a fresh URL and keeps the QR fr
     assert.deepEqual(first.replaced, [
       `/?seite=${version}#vG0123456789ABCDEFGHIJ`,
     ]);
+    const oldQr = await run('?scanner=40');
+    assert.deepEqual(oldQr.replaced, [
+      `/?scanner=40&seite=${version}#vG0123456789ABCDEFGHIJ`,
+    ]);
+    const newQr = await run('?scanner=47');
+    assert.deepEqual(newQr.replaced, [
+      `/?scanner=47&seite=${version}#vG0123456789ABCDEFGHIJ`,
+    ]);
     // Already reloaded once: no loop, a clear message instead.
     const second = await run(`?seite=${version}`);
     assert.deepEqual(second.replaced, []);
@@ -4122,6 +4132,101 @@ function topLevelFunction(source, signature) {
   if (start < 0) return undefined;
   return source.slice(start).match(/^[\s\S]*?\r?\n}\r?\n/)?.[0];
 }
+
+test('queued uploads use schema 2/3 for old QR codes and schema 4 for new ones', async () => {
+  const source = await readFile(new URL('scanner.js', directory), 'utf8');
+  const body = topLevelFunction(source, 'async function prepareQueuedOriginalCapture(');
+  assert.ok(body);
+  const run = async ({ search, side, pdfBytes = null }) => {
+    let renderedOptions = null;
+    let originalReads = 0;
+    const capture = {
+      side,
+      originalFile: { name: pdfBytes ? 'file.pdf' : 'photo.png' },
+      previewBytes: new Uint8Array([5, 6, 7]),
+      pageNumber: 2,
+      width: 2200,
+      height: 1500,
+      prepared: null,
+    };
+    const prepare = runInNewContext(`${body}\nprepareQueuedOriginalCapture`, {
+      desktopSupportsOriginalFiles: scannerSupportsOriginalFileTransfer(search),
+      sessionId: '11111111-1111-4111-8111-111111111111',
+      phoneSession: 'phone-session',
+      protocolVersion: '2',
+      profileForSlot: () => ({ aspectRatio: 85.6 / 53.98 }),
+      renderPhoneFile: async (_file, options) => {
+        renderedOptions = options;
+        return {
+          bytes: new Uint8Array([1, 2, 3, 4]),
+          pdfBytes,
+          width: 1400,
+          height: 882,
+        };
+      },
+      readOriginalPhoneFile: async () => {
+        originalReads += 1;
+        return {
+          bytes: new Uint8Array([9, 8, 7, 6]),
+          mime: 'image/png',
+          fileName: 'photo.png',
+        };
+      },
+      prepareCapturePayload: (options) =>
+        preparePlainCapture({
+          ...options,
+          cryptoApi: webcrypto,
+          includeChunks: false,
+        }),
+      IDENTITY_CAPTURE_MAX_FILE_BYTES: 30 * 1024 * 1024,
+      ORIGINAL_PREVIEW_MAX_BYTES: 2 * 1024 * 1024,
+      LEGACY_RELAY_MAX_BYTES: 8 * 1024 * 1024,
+    });
+    const prepared = await prepare(capture);
+    assert.equal(await prepare(capture), prepared, 'retry reuses prepared bytes');
+    const headerLength = new DataView(prepared.payload.buffer).getUint32(0, false);
+    const header = JSON.parse(
+      new TextDecoder().decode(prepared.payload.subarray(4, 4 + headerLength)),
+    );
+    return { header, renderedOptions, originalReads, capture };
+  };
+
+  const oldPhoto = await run({ search: '?scanner=40', side: 'identity-document-000001' });
+  assert.equal(oldPhoto.header.schemaVersion, 2);
+  assert.equal(oldPhoto.header.mime, 'image/jpeg');
+  assert.equal(oldPhoto.header.width, 1400);
+  assert.equal(oldPhoto.header.height, 882);
+  assert.equal(oldPhoto.renderedOptions.pageNumber, 2);
+  assert.equal(oldPhoto.renderedOptions.preserveSourceAspect, undefined);
+  assert.equal(oldPhoto.originalReads, 0);
+  assert.deepEqual([...oldPhoto.capture.previewBytes], [5, 6, 7]);
+
+  const oldPdf = await run({
+    search: '?scanner=40',
+    side: 'resume',
+    pdfBytes: new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55]),
+  });
+  assert.equal(oldPdf.header.schemaVersion, 3);
+  assert.equal(oldPdf.header.mime, 'application/pdf');
+  assert.equal(oldPdf.header.previewBytes, 4);
+  assert.equal(oldPdf.originalReads, 0);
+
+  const oversizedPdf = await run({
+    search: '?scanner=40',
+    side: 'resume',
+    pdfBytes: new Uint8Array(8 * 1024 * 1024),
+  });
+  assert.equal(oversizedPdf.header.schemaVersion, 2);
+  assert.equal(oversizedPdf.header.mime, 'image/jpeg');
+
+  const newPhoto = await run({ search: '?scanner=47', side: 'identity-document-000001' });
+  assert.equal(newPhoto.header.schemaVersion, 4);
+  assert.equal(newPhoto.header.mime, 'image/png');
+  assert.equal(newPhoto.header.width, 2200);
+  assert.equal(newPhoto.header.height, 1500);
+  assert.equal(newPhoto.renderedOptions, null);
+  assert.equal(newPhoto.originalReads, 1);
+});
 
 test('camera scans use detected corners, perspective correction and automatic capture', async () => {
   const original = await readFile(new URL('scanner.js', directory), 'utf8');

@@ -44,12 +44,13 @@ import {
   relayPageBackground,
   relayPageLayout,
   scannerDocumentsForSession,
-} from './scanner-core.js?v=20261203-original-files-v47';
+  scannerSupportsOriginalFileTransfer,
+} from './scanner-core.js?v=20261204-compatible-files-v48';
 import {
   cancelDocumentRecognition,
   disposeDocumentRecognizer,
   recognizeDocumentCanvas,
-} from './document-recognizer.js?v=20261203-original-files-v47';
+} from './document-recognizer.js?v=20261204-compatible-files-v48';
 import {
   callRelayWithRecovery,
   createPhoneSession,
@@ -68,19 +69,19 @@ import {
   uploadChunksWithBatchFallback,
   uploadResumablePayload,
   waitForStaticSession,
-} from './relay-client.js?v=20261203-original-files-v47';
+} from './relay-client.js?v=20261204-compatible-files-v48';
 
 import {
   pickPhoneFiles,
   preloadPhoneFileRenderer,
   readOriginalPhoneFile,
   renderPhoneFile,
-} from './file-capture.js?v=20261203-original-files-v47';
+} from './file-capture.js?v=20261204-compatible-files-v48';
 import {
   detectDocument,
   quadAspect,
   quadSize,
-} from './document-detector.js?v=20261203-original-files-v47';
+} from './document-detector.js?v=20261204-compatible-files-v48';
 import {
   applyDocumentCornerOffsets,
   createDocumentAutoCaptureState,
@@ -93,7 +94,7 @@ import {
   namedDocumentQuad,
   scaleDocumentQuad,
   updateDocumentAutoCaptureState,
-} from './document-scanner-controller.js?v=20261203-original-files-v47';
+} from './document-scanner-controller.js?v=20261204-compatible-files-v48';
 
 // The QR code opens "/". A browser may still hold an older cached copy of
 // that page, which then loads this newer script (Firebase serves the current
@@ -101,8 +102,11 @@ import {
 // elements, so the page reloads itself once under a fresh URL. The secure
 // fragment is re-attached; bootstrap-hash.js already moved it into memory.
 // index.html carries an element named after its exact version.
-const PAGE_VERSION = '20261203-original-files-v47';
+const PAGE_VERSION = '20261204-compatible-files-v48';
 const FRESH_PAGE_PARAMETER = 'seite';
+const desktopSupportsOriginalFiles = scannerSupportsOriginalFileTransfer(
+  window.location?.search ?? '',
+);
 const STANDALONE_PREVIEW_HOST =
   'sicherheit-nord-ausweisscan--scanner-test-a6dnfer6.web.app';
 
@@ -2054,7 +2058,7 @@ function ensureDocumentDetectorWorker() {
   try {
     const worker = new Worker(
       new URL(
-        './document-scanner-worker.js?v=20261203-original-files-v47',
+        './document-scanner-worker.js?v=20261204-compatible-files-v48',
         import.meta.url,
       ),
     );
@@ -3768,10 +3772,11 @@ async function applyWizardFile(input) {
   let result = null;
   try {
     const targetProfile = profileForSlot(targetSlot);
+    const pageNumber = Math.max(1, current.slots.indexOf(targetSlot) + 1);
     result = await renderPhoneFile(file, {
       slot: targetSlot,
       aspectRatio: targetProfile.aspectRatio,
-      pageNumber: Math.max(1, current.slots.indexOf(targetSlot) + 1),
+      pageNumber,
       sourceAspectRange: targetProfile.sourceAspectRange ?? null,
       ...(documentSetVersion === HIRING_DOCUMENT_SET_VERSION
         ? {
@@ -3797,14 +3802,20 @@ async function applyWizardFile(input) {
     elements.dashboard.hidden = true;
     const isPdfUpload =
       file.type === 'application/pdf' || /\.pdf$/iu.test(file.name || '');
+    const completePdfIsCertain =
+      desktopSupportsOriginalFiles ||
+      (result.pdfBytes &&
+        file.size + ORIGINAL_PREVIEW_MAX_BYTES + 4096 <=
+          LEGACY_RELAY_MAX_BYTES);
     const consentCopy = wizardFileConsentCopy(
       targetSlot,
       isPdfUpload && documentSetVersion === HIRING_DOCUMENT_SET_VERSION
-        ? { ...result, pdfBytes: result.pdfBytes ?? true }
+        ? { ...result, pdfBytes: completePdfIsCertain || null }
         : result,
     );
     if (documentSetVersion === HIRING_DOCUMENT_SET_VERSION) {
       result.originalFile = file;
+      result.pageNumber = pageNumber;
       if (result.pdfBytes) {
         result.pdfBytes.fill(0);
         result.pdfBytes = null;
@@ -4584,6 +4595,40 @@ function prepareCapturePayload(options) {
 
 async function prepareQueuedOriginalCapture(capture) {
   if (capture.prepared) return capture.prepared;
+  if (!desktopSupportsOriginalFiles) {
+    // Older installed desktops accept only the fixed-ratio JPEG preview (or
+    // a PDF with that preview), not the set-10 original-file container.
+    const profile = profileForSlot(capture.side);
+    const rendered = await renderPhoneFile(capture.originalFile, {
+      slot: capture.side,
+      aspectRatio: profile.aspectRatio,
+      pageNumber: capture.pageNumber ?? 1,
+      sourceAspectRange: profile.sourceAspectRange ?? null,
+      maxFileBytes: IDENTITY_CAPTURE_MAX_FILE_BYTES,
+      maxImagePixels: Number.MAX_SAFE_INTEGER,
+      maxPreviewBytes: ORIGINAL_PREVIEW_MAX_BYTES,
+    });
+    try {
+      const pdfFitsLegacyRelay =
+        rendered.pdfBytes &&
+        4 + rendered.bytes.length + rendered.pdfBytes.length + 4096 <=
+          LEGACY_RELAY_MAX_BYTES;
+      capture.prepared = await prepareCapturePayload({
+        sessionId,
+        phoneSession,
+        side: capture.side,
+        protocolVersion,
+        jpegBytes: rendered.bytes.slice(),
+        pdfBytes: pdfFitsLegacyRelay ? rendered.pdfBytes.slice() : null,
+        width: rendered.width,
+        height: rendered.height,
+      });
+      return capture.prepared;
+    } finally {
+      rendered.bytes.fill(0);
+      rendered.pdfBytes?.fill(0);
+    }
+  }
   const original = await readOriginalPhoneFile(capture.originalFile);
   try {
     capture.prepared = await prepareCapturePayload({
@@ -4760,6 +4805,7 @@ async function useCapture() {
           side: capturedSide,
           originalFile: acceptedCapture.originalFile,
           previewBytes: acceptedCapture.bytes,
+          pageNumber: acceptedCapture.pageNumber ?? 1,
           width: payloadWidth,
           height: payloadHeight,
           prepared: null,

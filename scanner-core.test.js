@@ -68,6 +68,7 @@ import {
   projectPointInQuad,
   SCANNER_DOCUMENTS,
   scannerDocumentsForSession,
+  scannerSupportsOriginalFileTransfer,
   scannerDocumentsForVersion,
   selectedDocumentPlanComplete,
   normalizeSocialSecurityNumber,
@@ -75,6 +76,15 @@ import {
   normalizeTaxNumber,
   updateHoldState,
 } from './scanner-core.js';
+
+test('QR scanner generation selects original files only for compatible desktops', () => {
+  assert.equal(scannerSupportsOriginalFileTransfer('?scanner=40'), false);
+  assert.equal(scannerSupportsOriginalFileTransfer('?scanner=47'), true);
+  assert.equal(scannerSupportsOriginalFileTransfer('?scanner=48'), true);
+  assert.equal(scannerSupportsOriginalFileTransfer('?scanner=40&seite=v48'), false);
+  assert.equal(scannerSupportsOriginalFileTransfer('?seite=v48'), false);
+  assert.equal(scannerSupportsOriginalFileTransfer('?scanner=unknown'), false);
+});
 
 function qrFragment(overrides = {}) {
   const values = {

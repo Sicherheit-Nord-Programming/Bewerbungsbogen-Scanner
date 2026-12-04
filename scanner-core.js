@@ -59,6 +59,15 @@ export const PREVIOUS_HIRING_DOCUMENT_SET_VERSION = 7;
 export const PASS_PHOTO_HIRING_DOCUMENT_SET_VERSION = 8;
 export const REPEATABLE_REGISTRATION_HIRING_DOCUMENT_SET_VERSION = 9;
 export const HIRING_DOCUMENT_SET_VERSION = 10;
+// The desktop advertises its scanner generation in the QR URL. Installed
+// desktops with older QR codes only understand JPEG/PDF containers (schemas
+// 2/3); generation 47 and newer also understands original files (schema 4).
+export function scannerSupportsOriginalFileTransfer(search) {
+  const generation = new URLSearchParams(search).get('scanner');
+  if (!/^[1-9]\d*$/u.test(generation ?? '')) return false;
+  const version = Number(generation);
+  return Number.isSafeInteger(version) && version >= 47;
+}
 export const IDENTITY_DOCUMENT_SLOT_PREFIX = 'identity-document-';
 const IDENTITY_DOCUMENT_SLOT_PATTERN = /^identity-document-([0-9]{6})$/u;
 export const REGISTRATION_CERTIFICATE_SLOT_PREFIX = 'registration-certificate-';
